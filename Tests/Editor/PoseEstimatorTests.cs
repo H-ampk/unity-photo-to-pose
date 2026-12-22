@@ -1,0 +1,122 @@
+using System.Linq;
+using NUnit.Framework;
+
+namespace PhotoToPose.Editor.Tests
+{
+    public class PoseEstimatorTests
+    {
+        private const string Point = "{\"x\":0,\"y\":0,\"z\":0,\"visibility\":0,\"presence\":1}";
+        private const string Version = "\"schemaVersion\":1";
+
+        private static string Success(int count = 33)
+        {
+            return "{\"worldLandmarks\":[" + string.Join(",", Enumerable.Repeat(Point, count)) +
+                   "]," + Version + "}";
+        }
+
+        private static void Reject(string json)
+        {
+            Assert.IsFalse(PoseEstimator.TryParse(json, out var pose, out var error));
+            Assert.IsNull(pose);
+            Assert.AreEqual("INVALID_RESPONSE", error);
+        }
+
+        [Test]
+        public void PreservesOrderZerosAndConfidenceEndpoints()
+        {
+            var json = Success().Replace(Point + "],",
+                "{\"presence\":0,\"z\":1.25,\"visibility\":1,\"y\":-3E+1,\"x\":2e-2}],");
+            Assert.IsTrue(PoseEstimator.TryParse(json + "\r\n", out var pose, out var error));
+            Assert.IsNull(error);
+            Assert.AreEqual(1, pose.SchemaVersion);
+            Assert.AreEqual(33, pose.WorldLandmarks.Count);
+            var first = pose.WorldLandmarks[0];
+            var last = pose.WorldLandmarks[32];
+            CollectionAssert.AreEqual(new float[] { 0, 0, 0, 0, 1 },
+                new[] { first.X, first.Y, first.Z, first.Visibility, first.Presence });
+            CollectionAssert.AreEqual(new float[] { 0.02f, -30, 1.25f, 1, 0 },
+                new[] { last.X, last.Y, last.Z, last.Visibility, last.Presence });
+        }
+
+        [TestCase("NO_PERSON")]
+        [TestCase("INVALID_IMAGE")]
+        [TestCase("MODEL_ERROR")]
+        public void RecognizesFailure(string code)
+        {
+            var json = "{" + Version + ",\"errorCode\":\"" + code + "\"}";
+            Assert.IsFalse(PoseEstimator.TryParse(json, out var pose, out var error));
+            Assert.IsNull(pose);
+            Assert.AreEqual(code, error);
+        }
+
+        [TestCase(0)]
+        [TestCase(32)]
+        [TestCase(34)]
+        public void RejectsCount(int count) => Reject(Success(count));
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase(" \t\n")]
+        [TestCase("{")]
+        [TestCase("{\"schemaVersion\":1}")]
+        [TestCase("{\"schemaVersion\":1,\"errorCode\":\"OTHER\"}")]
+        [TestCase("{\"schemaVersion\":1,\"errorCode\":\"NO_PERSON\",}")]
+        public void RejectsInvalidResponse(string json) => Reject(json);
+
+        [TestCase("x")]
+        [TestCase("y")]
+        [TestCase("z")]
+        [TestCase("visibility")]
+        [TestCase("presence")]
+        public void RejectsMissingField(string key)
+        {
+            var fields = Point.Trim('{', '}').Split(',').Where(f => !f.StartsWith("\"" + key + "\""));
+            Reject(Success().Replace(Point, "{" + string.Join(",", fields) + "}"));
+        }
+
+        [TestCase("null")]
+        [TestCase("true")]
+        [TestCase("\"0\"")]
+        [TestCase("NaN")]
+        [TestCase("Infinity")]
+        [TestCase("-Infinity")]
+        [TestCase("3.5e38")]
+        [TestCase("-1e100")]
+        [TestCase("1e400")]
+        [TestCase("01")]
+        [TestCase(".5")]
+        [TestCase("1.")]
+        [TestCase("0,\"x\":1")]
+        [TestCase("0,\"\\u0078\":1")]
+        public void RejectsInvalidCoordinate(string value) =>
+            Reject(Success().Replace("\"x\":0", "\"x\":" + value));
+
+        [TestCase("-0.01")]
+        [TestCase("1.00000001")]
+        public void RejectsConfidence(string value)
+        {
+            Reject(Success().Replace("\"visibility\":0", "\"visibility\":" + value));
+            Reject(Success().Replace("\"presence\":1", "\"presence\":" + value));
+        }
+
+        [TestCase("2")]
+        [TestCase("1.0")]
+        [TestCase("\"1\"")]
+        [TestCase("1,\"schemaVersion\":1")]
+        [TestCase("1,\"errorCode\":\"NO_PERSON\"")]
+        public void RejectsInvalidHeader(string value) =>
+            Reject(Success().Replace(Version, "\"schemaVersion\":" + value));
+
+        [Test]
+        public void RejectsIncompleteAndTrailingData()
+        {
+            Reject(Success().Replace("," + Version, ""));
+            Reject(Success().Replace(Point, "null"));
+            Reject(Success().Replace(Point, "{}"));
+            Reject(Success() + "{}");
+            Reject(Success() + "garbage");
+            Reject(Success() + "/* comment */");
+            Reject(Success().Replace("}]", "},]"));
+        }
+    }
+}

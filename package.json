@@ -4,6 +4,9 @@
   "version": "0.0.1",
   "description": "A free, open-source Unity Editor extension that converts reference images into humanoid avatar poses using local AI.",
   "license": "MIT",
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.1"
+  },
   "author": {
     "name": "H-ampk"
   }
