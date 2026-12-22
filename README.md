@@ -4,15 +4,15 @@
 
 VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバターにポーズを付ける無料のUnity Editor拡張を開発しています。WindowsのCPUで処理し、写真を外部に送信せず、有料APIも使わない設計です。
 
-[Python CLI](Documentation~/Setup.md) でPNG/JPEGから33点を推定できます。Unityのメニュー、推論連携、ポーズ適用、保存は未実装です。モデルやPython環境は付属しません。
+[Python CLI](Documentation~/Setup.md) でPNG/JPEGから33点を推定できます。Unity の **Tools > Photo to Pose** で画像の選択・プレビュー、シーン内の Humanoid Animator の確認、Python とモデルのパス設定ができます。環境確認、推論連携、ポーズ適用、リセットは未接続です。モデルやPython環境は付属しません。
 
-開発用に構成を確認するには、リポジトリを取得し、別の検証用Unityプロジェクトで Package Manager の「Add package from disk」からルートの package.json を選びます。対応バージョンと導入動作は検証待ちです。
+開発用に構成を確認するには、リポジトリを取得し、別の検証用Unityプロジェクトで Package Manager の「Add package from disk」からルートの package.json を選びます。Unity 2022.3.22f1 で検証しています。プレビューは 32 MiB、16,777,216 画素、各辺 8192 px（GPU の上限が低い場合はその値）までです。EXIF による向き補正はプレビューに未実装のため、Python の推論時と向きが異なる場合があります。
 
 ## English
 
 A free, open-source Unity Editor extension that converts reference images into humanoid avatar poses using local AI.
 
-The [Python CLI](Documentation~/Setup.md) estimates 33 landmarks locally on Windows CPUs. Unity UI, process integration, retargeting and export are pending. No Python environment or model is included.
+The [Python CLI](Documentation~/Setup.md) estimates 33 landmarks locally on Windows CPUs. Open **Tools > Photo to Pose** to preview a photo, select a scene Humanoid Animator and configure Python and model paths. Environment checks, estimation in Unity, Apply and Reset are disabled. No Python environment or model is included.
 
 To inspect the package, clone this repository and select its package.json via Package Manager → Add package from disk in a separate test project. Installation and supported versions await validation.
 
