@@ -12,7 +12,7 @@ namespace PhotoToPose.Editor
     internal static class PoseEstimator
     {
         // Json.NET accepts extensions such as comments, single quotes, octal and trailing commas.
-        // Restrict tokens to v1 before letting Json.NET handle structure and decoded key equality.
+        // Restrict tokens before letting Json.NET handle structure and decoded key equality.
         private static readonly Regex Tokens = new Regex(
             @"\A(?>[ \t\r\n]+|[{}\[\]:]|,(?![ \t\r\n]*[}\]])|" +
             @"""(?>[a-zA-Z_]+|\\u[0-9a-fA-F]{4})*""|" +
@@ -84,19 +84,21 @@ namespace PhotoToPose.Editor
                 return false;
             }
 
-            var version = root["schemaVersion"];
-            if (root.Count != 2 || version?.Type != JTokenType.Integer ||
-                (double)version != PoseData.CurrentVersion)
+            var token = root["schemaVersion"];
+            if (token?.Type != JTokenType.Integer || ((double)token != 1 && (double)token != 2))
                 return false;
+            int version = (int)token;
 
-            if (root["errorCode"] is JValue error && error.Value is string code)
+            if (root["errorCode"] != null)
             {
-                if (code == "NO_PERSON" || code == "INVALID_IMAGE" || code == "MODEL_ERROR")
+                if (root.Count == 2 && root["errorCode"] is JValue error && error.Value is string code &&
+                    (code == "NO_PERSON" || code == "INVALID_IMAGE" || code == "MODEL_ERROR"))
                     errorCode = code;
                 return false;
             }
 
-            if (!(root["worldLandmarks"] is JArray points) || points.Count != PoseData.LandmarkCount)
+            if (root.Count != (version == 1 ? 2 : 3) ||
+                !(root["worldLandmarks"] is JArray points) || points.Count != PoseData.LandmarkCount)
                 return false;
 
             var landmarks = new PoseData.Landmark[points.Count];
@@ -113,7 +115,25 @@ namespace PhotoToPose.Editor
                 landmarks[i] = new PoseData.Landmark(x, y, z, visibility, presence);
             }
 
-            pose = new PoseData(landmarks);
+            PoseData.ImageLandmark[] image = null;
+            if (version == 2)
+            {
+                if (!(root["imageLandmarks"] is JArray pixels) || pixels.Count != PoseData.LandmarkCount)
+                    return false;
+                image = new PoseData.ImageLandmark[pixels.Count];
+                for (int i = 0; i < pixels.Count; i++)
+                {
+                    if (!(pixels[i] is JObject point) || point.Count != 4 ||
+                        !TryNumber(point["x"], out float x) ||
+                        !TryNumber(point["y"], out float y) ||
+                        !TryNumber(point["visibility"], out float visibility, true) ||
+                        !TryNumber(point["presence"], out float presence, true))
+                        return false;
+                    image[i] = new PoseData.ImageLandmark(x, y, visibility, presence);
+                }
+            }
+
+            pose = new PoseData(version, landmarks, image);
             errorCode = null;
             return true;
         }

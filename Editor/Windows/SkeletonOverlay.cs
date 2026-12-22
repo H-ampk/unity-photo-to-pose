@@ -22,6 +22,7 @@ namespace PhotoToPose.Editor
         private readonly VisualElement canvas;
         private readonly Image preview;
         internal bool HasData { get; private set; }
+        internal bool IsPointVisible(int index) => HasData && visiblePoints[index];
 
         internal SkeletonOverlay(Image image)
         {
@@ -90,7 +91,7 @@ namespace PhotoToPose.Editor
             pen.BeginPath();
             foreach (var (a, b) in Connections)
             {
-                if (!visiblePoints[a] || !visiblePoints[b]) continue;
+                if (!IsPointVisible(a) || !IsPointVisible(b)) continue;
                 pen.MoveTo(positions[a]);
                 pen.LineTo(positions[b]);
             }
@@ -101,7 +102,7 @@ namespace PhotoToPose.Editor
             pen.fillColor = new Color32(128, 207, 255, 255);
             for (int i = 0; i < positions.Length; i++)
             {
-                if (!visiblePoints[i]) continue;
+                if (!IsPointVisible(i)) continue;
                 pen.BeginPath();
                 pen.Arc(positions[i], 3.5f, 0, 360);
                 pen.Fill();
