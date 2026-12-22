@@ -23,30 +23,39 @@ namespace PhotoToPose.Editor
             @"""(?<key>[^""]+)""\s*:\s*(?<minus>-?)(?<whole>[0-9]+)" +
             @"(?:\.(?<fraction>[0-9]+))?(?:[eE](?<exponent>[+-]?[0-9]+))?");
 
-        private static bool HasValidConfidence(string json)
+        // Exact integer value of (2^24 - 1) * 2^104.
+        private const string FloatMaxDigits = "340282346638528859811704183484516925440";
+
+        private static bool HasValidLandmarkNumbers(string json)
         {
             foreach (Match match in NumericProperty.Matches(json))
             {
                 var parts = match.Groups;
                 string key = Regex.Unescape(parts["key"].Value);
-                if (key != "visibility" && key != "presence")
+                bool confidence = key == "visibility" || key == "presence";
+                if (!confidence && key != "x" && key != "y" && key != "z")
                     continue;
 
                 string fraction = parts["fraction"].Value;
                 string digits = (parts["whole"].Value + fraction).TrimStart('0');
                 if (digits.Length == 0)
                     continue;
-                if (parts["minus"].Length != 0)
+                if (confidence && parts["minus"].Length != 0)
                     return false;
 
-                // At this exponent the first significant digit is in the units place.
-                int unitExponent = fraction.Length - digits.Length + 1;
                 int exponent = 0;
                 if (parts["exponent"].Success && !int.TryParse(parts["exponent"].Value,
                     NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
                     return false;
-                if (exponent > unitExponent ||
-                    (exponent == unitExponent && digits.TrimEnd('0') != "1"))
+                string limit = confidence ? "1" : FloatMaxDigits;
+                long order = (long)exponent + digits.Length - fraction.Length - 1;
+                // Below 1e-46 even rounding to the smallest nonzero float is impossible.
+                if (order < -46 || order > limit.Length - 1)
+                    return false;
+
+                // Equal orders align the leading digits. Ignore insignificant trailing zeros.
+                if (order == limit.Length - 1 &&
+                    string.CompareOrdinal(digits.TrimEnd('0'), limit.TrimEnd('0')) > 0)
                     return false;
             }
             return true;
@@ -56,7 +65,7 @@ namespace PhotoToPose.Editor
         {
             pose = null;
             errorCode = "INVALID_RESPONSE";
-            if (string.IsNullOrWhiteSpace(json) || !Tokens.IsMatch(json) || !HasValidConfidence(json))
+            if (string.IsNullOrWhiteSpace(json) || !Tokens.IsMatch(json) || !HasValidLandmarkNumbers(json))
                 return false;
 
             JObject root;

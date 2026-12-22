@@ -21,7 +21,7 @@
 |各点|presence|数値 0〜1（両端を含む）。画面内にその点が存在する確からしさ|
 |失敗のみ|errorCode|下記3種類の文字列のいずれか|
 
-[MediaPipeの定義](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/framework/formats/landmark.proto)ではスコアの表現はモデルに依存する。v1では両方とも確率スケールを要求し、欠損を0で補わない。Unityではdoubleで範囲を検査してからfloatに変換する。
+[MediaPipeの定義](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/framework/formats/landmark.proto)ではスコアの表現はモデルに依存する。v1では両方とも確率スケールを要求し、欠損を0で補わない。Unityでは座標と信頼度の範囲をJSONの数値リテラルで検査してから、doubleを経由してfloatに変換する。非ゼロ値が変換で0になる場合は拒否する。
 
 Unity配布のNewtonsoft.Jsonを使い、キーの有無、数値型、重複を検査する。JsonUtilityの既定値では欠損と0を区別できない。Json.NETが許容する拡張構文を除くため、字句をv1で使うものに限定し、構造の解析はライブラリに任せる。
 

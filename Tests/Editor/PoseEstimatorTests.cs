@@ -105,7 +105,27 @@ namespace PhotoToPose.Editor.Tests
             Reject(Success().Replace("\"presence\":1", "\"\\u0070resence\":0.10000000000000001e1"));
         }
 
+        [TestCase("3.4028234663852887e38")]
+        [TestCase("-3.4028234663852887e38")]
+        [TestCase("340282346638528859811704183484516925441")]
+        [TestCase("-1e-400")]
+        public void RejectsCoordinatesRoundedIntoRange(string value)
+        {
+            foreach (string axis in new[] { "x", "y", "z" })
+                Reject(Success().Replace($"\"{axis}\":0", $"\"{axis}\":{value}"));
+        }
+
+        [TestCase("340282346638528859811704183484516925440", float.MaxValue)]
+        [TestCase("-3.40282346638528859811704183484516925440e38", float.MinValue)]
+        public void AcceptsExactCoordinateLimits(string value, float expected)
+        {
+            string json = Success().Replace("\"x\":0", "\"x\":" + value);
+            Assert.IsTrue(PoseEstimator.TryParse(json, out var pose, out _));
+            Assert.AreEqual(expected, pose.WorldLandmarks[0].X);
+        }
+
         [TestCase("-0.01")]
+        [TestCase("1e-400")]
         [TestCase("-1e-400")]
         [TestCase("1.0000000000000001")]
         [TestCase("1.00000001")]
