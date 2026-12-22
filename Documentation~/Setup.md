@@ -82,7 +82,9 @@ $python = Join-Path $work 'env/Scripts/python.exe'
 & $python -m unittest discover -s Python~/tests -v
 ```
 
-CLI は引数で指定したローカルの単一人物の PNG/JPEG を EXIF 補正し、CPU で処理する。モデルの自動取得は行わない。標準出力は [PoseSchema v1](PoseSchema.md) の JSON 1件で、成功は終了値0、失敗は非ゼロ。標準出力や画像パスはログに保存しない。
+既定は v1。上記の推論コマンドの末尾に `--schema-version 2` を付けると画像座標も取得できる。Unity のボタンからの起動は未接続。
+
+CLI は引数で指定したローカルの単一人物の PNG/JPEG を EXIF 補正し、CPU で処理する。モデルの自動取得は行わない。標準出力は [PoseSchema v1 / v2](PoseSchema.md) の JSON 1件で、成功は終了値0、失敗は非ゼロ。標準出力や画像パスはログに保存しない。
 
 テスト用環境変数のいずれかがない場合、実推論テストはスキップされる。単体テストだけを実行する場合は discover に `-p test_unit.py` を追加する。オフライン検証ではセットアップ後にネットワークを切断して再実行する。
 

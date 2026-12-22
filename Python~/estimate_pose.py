@@ -42,12 +42,16 @@ def detect(rgb, model):
 
     image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
     with create_detector(model) as detector:
-        return detector.detect(image).pose_world_landmarks
+        return detector.detect(image)
 
 
-def validate_point(point):
+WORLD_FIELDS = ("x", "y", "z", "visibility", "presence")
+IMAGE_FIELDS = ("x", "y", "visibility", "presence")
+
+
+def validate_point(point, fields):
     result = {}
-    for name in ("x", "y", "z", "visibility", "presence"):
+    for name in fields:
         value = getattr(point, name)
         if type(value) not in (float, int) or not math.isfinite(value):
             raise ValueError(name)
@@ -62,27 +66,35 @@ def validate_point(point):
     return result
 
 
-def failure(code):
-    return {"schemaVersion": 1, "errorCode": code}
+def failure(code, version=1):
+    return {"schemaVersion": version, "errorCode": code}
 
 
-def estimate(image, model):
+def validate_pose(poses, fields):
+    if len(poses) != 1 or len(poses[0]) != 33:
+        raise ValueError("Invalid pose dimensions")
+    return [validate_point(point, fields) for point in poses[0]]
+
+
+def estimate(image, model, version=1):
     # Never forward exceptions containing input paths to the caller.
     try:
         rgb = load_image(image)
     except Exception:
-        return failure("INVALID_IMAGE")
+        return failure("INVALID_IMAGE", version)
 
     try:
-        poses = detect(rgb, model)
-        if poses == []:
-            return failure("NO_PERSON")
-        if len(poses) != 1 or len(poses[0]) != 33:
-            return failure("MODEL_ERROR")
-        points = [validate_point(point) for point in poses[0]]
-        return {"schemaVersion": 1, "worldLandmarks": points}
+        result = detect(rgb, model)
+        world = result.pose_world_landmarks
+        if world == [] and (version == 1 or result.pose_landmarks == []):
+            return failure("NO_PERSON", version)
+        response = {"schemaVersion": version,
+                    "worldLandmarks": validate_pose(world, WORLD_FIELDS)}
+        if version == 2:
+            response["imageLandmarks"] = validate_pose(result.pose_landmarks, IMAGE_FIELDS)
+        return response
     except Exception:
-        return failure("MODEL_ERROR")
+        return failure("MODEL_ERROR", version)
 
 
 class Parser(argparse.ArgumentParser):
@@ -96,16 +108,20 @@ def parse_request():
     # Let us classify missing values without inspecting argparse diagnostics.
     parser.add_argument("--image", nargs="?")
     parser.add_argument("--model", nargs="?")
+    parser.add_argument("--schema-version", nargs="?", action="append")
     try:
-        args = parser.parse_args()
+        args, unknown = parser.parse_known_args()
     except ValueError:
         # Preserve the v1 fallback for unknown arguments.
         return failure("INVALID_IMAGE")
-    if not args.image:
+    if args.schema_version not in (None, ["1"], ["2"]):
         return failure("INVALID_IMAGE")
+    version = 2 if args.schema_version == ["2"] else 1
+    if unknown or not args.image:
+        return failure("INVALID_IMAGE", version)
     if not args.model:
-        return failure("MODEL_ERROR")
-    return estimate(args.image, args.model)
+        return failure("MODEL_ERROR", version)
+    return estimate(args.image, args.model, version)
 
 
 def main():
