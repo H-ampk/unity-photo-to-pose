@@ -1,0 +1,68 @@
+name: Windows CPU compatibility probe
+on:
+  push:
+    branches: [chore/6-validate-environment]
+    paths: ['.github/workflows/probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - shell: pwsh
+        run: |
+          python -m venv env
+          ./env/Scripts/python -m pip install --only-binary=:all: mediapipe==0.10.21 pillow==11.3.0
+          if ($LASTEXITCODE) { throw 'install failed' }
+          ./env/Scripts/python -m pip check
+          ./env/Scripts/python -m pip freeze
+          Invoke-WebRequest 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task' -OutFile pose_landmarker_full.task
+          Invoke-WebRequest 'https://storage.googleapis.com/mediapipe-assets/pose.jpg' -OutFile pose.jpg
+          Get-FileHash pose* | ForEach-Object { Write-Host $_.Hash $_.Path }
+          @'
+          import sys
+          import struct
+          from pathlib import Path
+          
+          import mediapipe as mp
+          from PIL import Image
+          
+          if sys.version_info[:2] != (3, 11) or struct.calcsize("P") != 8:
+              raise RuntimeError("Expected Python 3.11 x64")
+          print(sys.version, mp.__version__)
+          with Image.open("pose.jpg") as source:
+              if source.format != "JPEG":
+                  raise ValueError("Expected JPEG")
+              source.save("pose.png")
+          
+          options = mp.tasks.vision.PoseLandmarkerOptions(
+              base_options=mp.tasks.BaseOptions(
+                  model_asset_buffer=Path("pose_landmarker_full.task").read_bytes(),
+                  delegate=mp.tasks.BaseOptions.Delegate.CPU,
+              )
+          )
+          with mp.tasks.vision.PoseLandmarker.create_from_options(options) as detector:
+              for path in ("pose.jpg", "pose.png"):
+                  result = detector.detect(mp.Image.create_from_file(path))
+                  for poses in (result.pose_landmarks, result.pose_world_landmarks):
+                      if len(poses) != 1 or len(poses[0]) != 33:
+                          raise RuntimeError(f"Expected one pose with 33 landmarks in {path}")
+                  print(path, "CPU 33 image + 33 world")
+          '@ | Set-Content check.py
+          ./env/Scripts/python check.py
+          if ($LASTEXITCODE) { throw 'probe failed' }
+          $exe = (Resolve-Path env/Scripts/python.exe).Path
+          $base = python -c "import sys;print(sys.executable)"
+          try {
+            New-NetFirewallRule -DisplayName PoseProbe -Direction Outbound -Action Block -Program $exe
+            New-NetFirewallRule -DisplayName PoseProbe -Direction Outbound -Action Block -Program $base
+            ./env/Scripts/python check.py
+            if ($LASTEXITCODE) { throw 'blocked probe failed' }
+          } finally {
+            Remove-NetFirewallRule -DisplayName PoseProbe
+          }
