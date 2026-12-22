@@ -7,8 +7,16 @@ namespace PhotoToPose.Editor.Tests
     {
         private const string Point = "{\"x\":0,\"y\":0,\"z\":0,\"visibility\":0,\"presence\":1}";
         private const string Version = "\"schemaVersion\":1";
+        private const string ImagePoint = "{\"x\":0.2,\"y\":0.3,\"visibility\":1,\"presence\":0.5}";
 
-        private static string Success(int count = 33)
+        internal static string V2(string first = ImagePoint, int count = 33)
+        {
+            var image = string.Join(",", Enumerable.Repeat(first, 1)
+                .Concat(Enumerable.Repeat(ImagePoint, count - 1)));
+            return Success().Replace(Version, "\"schemaVersion\":2,\"imageLandmarks\":[" + image + "]");
+        }
+
+        internal static string Success(int count = 33)
         {
             return "{\"worldLandmarks\":[" + string.Join(",", Enumerable.Repeat(Point, count)) +
                    "]," + Version + "}";
@@ -29,6 +37,8 @@ namespace PhotoToPose.Editor.Tests
             Assert.IsTrue(PoseEstimator.TryParse(json + "\r\n", out var pose, out var error));
             Assert.IsNull(error);
             Assert.AreEqual(1, pose.SchemaVersion);
+            Assert.IsFalse(pose.HasImageLandmarks);
+            Assert.IsNull(pose.ImageLandmarks);
             Assert.AreEqual(33, pose.WorldLandmarks.Count);
             var first = pose.WorldLandmarks[0];
             var last = pose.WorldLandmarks[32];
@@ -36,6 +46,72 @@ namespace PhotoToPose.Editor.Tests
                 new[] { first.X, first.Y, first.Z, first.Visibility, first.Presence });
             CollectionAssert.AreEqual(new float[] { 0.02f, -30, 1.25f, 1, 0 },
                 new[] { last.X, last.Y, last.Z, last.Visibility, last.Presence });
+        }
+
+        [TestCase("NO_PERSON")]
+        [TestCase("MODEL_ERROR")]
+        [TestCase("INVALID_IMAGE")]
+        public void RecognizesV2Failure(string code)
+        {
+            var json = "{\"schemaVersion\":2,\"errorCode\":\"" + code + "\"}";
+            Assert.IsFalse(PoseEstimator.TryParse(json, out var pose, out var error));
+            Assert.IsNull(pose);
+            Assert.AreEqual(code, error);
+        }
+
+        [Test]
+        public void V2KeepsOrderAndUnclampedCoordinates()
+        {
+            var first = "{\"x\":-0.5,\"y\":1.25,\"visibility\":0,\"presence\":1}";
+            Assert.IsTrue(PoseEstimator.TryParse(V2(first), out var pose, out var error));
+            Assert.IsNull(error);
+            Assert.AreEqual(2, pose.SchemaVersion);
+            Assert.IsTrue(pose.HasImageLandmarks);
+            Assert.AreEqual(33, pose.ImageLandmarks.Count);
+            Assert.AreEqual(33, pose.WorldLandmarks.Count);
+            Assert.AreEqual(-.5f, pose.ImageLandmarks[0].X);
+            Assert.AreEqual(1.25f, pose.ImageLandmarks[0].Y);
+            Assert.AreEqual(.2f, pose.ImageLandmarks[32].X);
+        }
+
+        [Test]
+        public void StrictV2Shape()
+        {
+            Reject(V2().Replace("\"schemaVersion\":2", Version));
+            Reject(V2().Replace("\"schemaVersion\":2", "\"schemaVersion\":3"));
+            Reject(V2().Replace("\"imageLandmarks\"", "\"other\""));
+            Reject(V2().Replace("\"worldLandmarks\"", "\"other\""));
+            Reject(V2().Replace("\"schemaVersion\":2", "\"schemaVersion\":2,\"errorCode\":\"NO_PERSON\""));
+            Reject(V2(count: 32));
+            Reject(V2(count: 34));
+            Reject(V2("null"));
+            Reject(V2(ImagePoint.Replace("\"x\":", "\"x\":0,\"x\":")));
+            Reject(V2(ImagePoint.Replace("\"x\":", "\"z\":0,\"x\":")));
+            Reject(V2(ImagePoint.Replace("\"x\":0.2,", "")));
+        }
+
+        [TestCase("NaN")]
+        [TestCase("Infinity")]
+        [TestCase("\"number\"")]
+        [TestCase("true")]
+        [TestCase("null")]
+        [TestCase("1e-46")]
+        [TestCase("-1e-400")]
+        [TestCase("340282346638528859811704183484516925441")]
+        public void RejectsInvalidImageNumbers(string value) =>
+            Reject(V2(ImagePoint.Replace("0.2", value)));
+
+        [Test]
+        public void V2ChecksExactLimitsBeforeRounding()
+        {
+            Reject(V2(ImagePoint.Replace("0.5", "-0.01")));
+            Reject(V2(ImagePoint.Replace("0.5", "1.0000000000000001")));
+            Reject(V2(ImagePoint.Replace("\"visibility\":1", "\"visibility\":1.0000000000000001")));
+            const string max = "340282346638528859811704183484516925440";
+            Assert.IsTrue(PoseEstimator.TryParse(V2(ImagePoint.Replace("0.2", max)
+                .Replace("0.3", "-" + max)), out var pose, out _));
+            Assert.AreEqual(float.MaxValue, pose.ImageLandmarks[0].X);
+            Assert.AreEqual(float.MinValue, pose.ImageLandmarks[0].Y);
         }
 
         [TestCase("NO_PERSON")]
