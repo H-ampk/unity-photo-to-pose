@@ -59,7 +59,9 @@ namespace PhotoToPose.Editor.Tests
                 var animator = go.AddComponent<Animator>();
                 animator.avatar = avatar;
                 window.SelectAnimator(animator);
-                Assert.AreEqual("✓ Humanoid", Status);
+                Assert.AreEqual("Humanoid", Status);
+                Assert.AreEqual("✓", Root.Q<Label>("status-icon").text);
+                Assert.IsTrue(Root.Q("avatar-state").ClassListContains("valid"));
                 Assert.IsFalse(Root.Q<Button>("apply").enabledSelf);
             }
             finally { Object.DestroyImmediate(avatar); }
@@ -113,6 +115,52 @@ namespace PhotoToPose.Editor.Tests
             Assert.AreEqual(DisplayStyle.None, Root.Q("progress").style.display.value);
             foreach (var id in new[] { "estimate", "apply", "reset", "cancel", "check" })
                 Assert.IsFalse(Root.Q<Button>(id).enabledSelf);
+        }
+
+        [Test]
+        public void ConfiguredPathsHideLinkAfterRebuild()
+        {
+            window.CreateGUI();
+            Assert.AreEqual(1, Root.Query<Button>("setup-link").ToList().Count);
+            Root.Q<TextField>("python").SetValueWithoutNotify("python.exe");
+            Root.Q<TextField>("model").SetValueWithoutNotify("pose.task");
+            window.RefreshEnvironment();
+            Assert.AreEqual(DisplayStyle.None, Root.Q("setup-link").style.display.value);
+            Assert.AreEqual(DisplayStyle.Flex, Root.Q("environment").style.display.value);
+            Assert.IsInstanceOf<Label>(Root.Q("environment"));
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator SubmitLinkFocusesFirstMissingPath()
+        {
+            window.Show();
+            yield return null;
+            var python = Root.Q<TextField>("python");
+            var model = Root.Q<TextField>("model");
+            python.SetValueWithoutNotify("");
+            model.SetValueWithoutNotify("");
+            window.RefreshEnvironment();
+            var link = Root.Q<Button>("setup-link");
+            Assert.AreEqual("Click to open Settings.", link.tooltip);
+            foreach (var input in new[] { python, model })
+            {
+                Root.Q<Foldout>().value = false;
+                link.Focus();
+                using (var submit = NavigationSubmitEvent.GetPooled())
+                {
+                    submit.target = link;
+                    link.SendEvent(submit);
+                }
+                double deadline = UnityEditor.EditorApplication.timeSinceStartup + 2;
+                while (UnityEditor.EditorApplication.timeSinceStartup < deadline &&
+                    Root.focusController.focusedElement != input &&
+                    !input.Contains(Root.focusController.focusedElement as VisualElement)) yield return null;
+                Assert.IsTrue(Root.Q<Foldout>().value);
+                Assert.IsTrue(Root.focusController.focusedElement == input ||
+                    input.Contains(Root.focusController.focusedElement as VisualElement), input.name + " " + Root.focusController.focusedElement);
+                python.SetValueWithoutNotify("python.exe");
+            }
+            window.Close();
         }
 
         [Test]
@@ -241,11 +289,15 @@ namespace PhotoToPose.Editor.Tests
             var animator = go.AddComponent<Animator>();
             window.SelectAnimator(animator);
             Assert.AreEqual("Invalid Avatar", Status);
+            Assert.IsTrue(Root.Q("avatar-state").ClassListContains("error"));
+            Assert.AreEqual("×", Root.Q<Label>("status-icon").text);
             Object.DestroyImmediate(go);
             window.SelectAnimator(animator, true);
             Assert.AreEqual("Animator not found", Status);
             window.SelectAnimator(null);
             Assert.AreEqual("No avatar selected", Status);
+            Assert.IsTrue(Root.Q("avatar-state").ClassListContains("muted"));
+            Assert.IsEmpty(Root.Q<Label>("status-icon").text);
         }
 
         [Test]
@@ -259,6 +311,8 @@ namespace PhotoToPose.Editor.Tests
                 animator.avatar = avatar;
                 window.SelectAnimator(animator);
                 Assert.AreEqual("Humanoid required", Status);
+                Assert.IsTrue(Root.Q("avatar-state").ClassListContains("warning"));
+                Assert.AreEqual("!", Root.Q<Label>("status-icon").text);
             }
             finally { Object.DestroyImmediate(avatar); }
         }

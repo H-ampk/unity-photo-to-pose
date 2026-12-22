@@ -33,7 +33,10 @@
                 <ui:Label text="Target Avatar" />
             </ui:VisualElement>
             <editor:ObjectField name="animator" allow-scene-objects="true" />
-            <ui:Label name="status" class="message" />
+            <ui:VisualElement name="avatar-state" class="row message">
+                <ui:Label name="status-icon" />
+                <ui:Label name="status" />
+            </ui:VisualElement>
         </ui:VisualElement>
         <ui:VisualElement class="section">
             <ui:VisualElement class="row heading">
@@ -41,7 +44,8 @@
                 <ui:Label text="Pose Estimation" />
             </ui:VisualElement>
             <ui:Button name="estimate" text="Estimate Pose" />
-            <ui:Label name="environment" class="message" />
+            <ui:Button name="setup-link" text="Set Python and model paths in Settings." tooltip="Click to open Settings." />
+            <ui:Label name="environment" class="message muted" text="Estimator not connected." />
             <ui:VisualElement name="progress">
                 <ui:Label name="progress-text" />
                 <ui:ProgressBar name="bar" />

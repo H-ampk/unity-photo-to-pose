@@ -7,6 +7,8 @@
     --panel: #303030;
     --button: #454545;
     --success: #81D4A4;
+    --checkmark: #72E6AC;
+    --link-hover: #FFE6AE;
     --warning: #FFD580;
     --error: #FF8585;
     background-color: #282828;
@@ -77,6 +79,30 @@
 #estimate:active { background-color: #60B9ED; }
 #estimate:disabled { background-color: #476578; color: #C0D2DB; }
 #environment { font-size: 12px; }
+#avatar-state { font-size: 13px; margin-bottom: 2px; }
+#status-icon { -unity-font-style: bold; margin-right: 4px; }
+.valid #status-icon { color: var(--checkmark); }
+#setup-link {
+    align-self: flex-start;
+    max-width: 100%;
+    margin-top: 5px;
+    padding: 0 2px;
+    height: auto;
+    min-height: 18px;
+    white-space: normal;
+    -unity-text-align: middle-left;
+    font-size: 12px;
+    background-color: rgba(0,0,0,0);
+    color: var(--warning);
+    cursor: link;
+    border-radius: 0;
+    border-bottom-width: 1px;
+    border-bottom-color: rgba(0,0,0,0);
+}
+#setup-link:hover, #setup-link:focus {
+    color: var(--link-hover);
+    border-bottom-color: var(--link-hover);
+}
 #reset, #model-browse, #python-browse { margin-left: 8px; }
 #settings { margin: 0; }
 #settings .unity-foldout__toggle { -unity-font-style: bold; font-size: 14px; color: var(--text); }

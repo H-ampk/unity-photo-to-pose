@@ -101,6 +101,7 @@ namespace PhotoToPose.Editor
             Visible("estimate-error", false);
             BindPath("python", "Python Executable", "exe");
             BindPath("model", "Model File", "task");
+            Root.Q<Button>("setup-link").clicked += ShowSettings;
             RefreshEnvironment();
         }
 
@@ -224,16 +225,22 @@ namespace PhotoToPose.Editor
                 }
                 else if (!target.avatar || !target.avatar.isValid) message = "Invalid Avatar";
                 else if (!target.avatar.isHuman) message = "Humanoid required";
-                else message = "✓ Humanoid";
+                else message = "Humanoid";
             }
             if (!ReferenceEquals(field.value, target)) field.SetValueWithoutNotify(target);
             var status = Root.Q<Label>("status");
             if (status.text == message) return;
             status.text = message;
-            status.EnableInClassList("valid", message == "✓ Humanoid");
-            status.EnableInClassList("muted", message == "No avatar selected");
-            status.EnableInClassList("error", !status.ClassListContains("valid") &&
-                !status.ClassListContains("muted"));
+            bool valid = message == "Humanoid";
+            bool empty = message == "No avatar selected";
+            bool warning = message == "Humanoid required";
+            var state = Root.Q("avatar-state");
+            state.EnableInClassList("valid", valid);
+            state.EnableInClassList("muted", empty);
+            state.EnableInClassList("warning", warning);
+            state.EnableInClassList("error", !valid && !empty && !warning);
+            Visible("status-icon", !empty);
+            Root.Q<Label>("status-icon").text = empty ? "" : valid ? "✓" : warning ? "!" : "×";
         }
 
         internal void ShowSettings()
@@ -241,7 +248,11 @@ namespace PhotoToPose.Editor
             var settings = Root.Q<Foldout>("settings");
             settings.value = true;
             var scroll = Root.Q<ScrollView>();
-            scroll.schedule.Execute(() => scroll.ScrollTo(Root.Q("check"))).ExecuteLater(50);
+            scroll.schedule.Execute(() =>
+            {
+                scroll.ScrollTo(settings);
+                MissingPath()?.Focus();
+            }).ExecuteLater(50);
         }
 
         private void BindPath(string id, string title, string extension)
@@ -260,14 +271,19 @@ namespace PhotoToPose.Editor
             };
         }
 
-        private void RefreshEnvironment()
+        private TextField MissingPath()
         {
-            bool missing = string.IsNullOrWhiteSpace(Root.Q<TextField>("python").value) ||
-                string.IsNullOrWhiteSpace(Root.Q<TextField>("model").value);
-            var label = Root.Q<Label>("environment");
-            label.text = missing ? "Set Python and model paths in Settings." : "Estimator not connected.";
-            label.EnableInClassList("warning", missing);
-            label.EnableInClassList("muted", !missing);
+            var python = Root.Q<TextField>("python");
+            if (string.IsNullOrWhiteSpace(python.value)) return python;
+            var model = Root.Q<TextField>("model");
+            return string.IsNullOrWhiteSpace(model.value) ? model : null;
+        }
+
+        internal void RefreshEnvironment()
+        {
+            bool missing = MissingPath() != null;
+            Visible("setup-link", missing);
+            Visible("environment", !missing);
         }
     }
 }
