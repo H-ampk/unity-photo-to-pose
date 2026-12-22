@@ -66,6 +66,7 @@
 #browse { color: var(--accent); margin: 3px 0; }
 #file { margin-top: 5px; padding-left: 7px; height: 28px; }
 #picture { width: 16px; height: 16px; margin-right: 6px; }
+#show-skeleton { margin-top: 5px; min-height: 18px; font-size: 12px; }
 #filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pose .unity-base-field { margin: 0; min-height: 28px; }
 .pose .unity-base-field__input { background-color: var(--ink); color: var(--text); border-color: var(--line); margin-left: 0; }

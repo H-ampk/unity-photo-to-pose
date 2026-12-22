@@ -15,6 +15,8 @@ namespace PhotoToPose.Editor
         [NonSerialized] private Texture2D texture;
         [NonSerialized] private Animator target;
         private Image preview;
+        private SkeletonOverlay skeleton;
+        private Toggle showSkeleton;
         private ObjectField field;
         private VisualElement Root => rootVisualElement;
         internal string ImagePath { get; private set; }
@@ -63,6 +65,11 @@ namespace PhotoToPose.Editor
             preview = new Image { name = "preview", scaleMode = ScaleMode.ScaleToFit,
                 pickingMode = PickingMode.Ignore };
             drop.Insert(0, preview);
+            skeleton = new SkeletonOverlay(preview);
+            drop.Insert(1, skeleton);
+            showSkeleton = Root.Q<Toggle>("show-skeleton");
+            showSkeleton.RegisterValueChangedCallback(e =>
+                Visible("skeleton", e.newValue && skeleton.HasData));
             drop.RegisterCallback<GeometryChangedEvent>(ResizePreview);
             drop.RegisterCallback<DragUpdatedEvent>(e =>
             {
@@ -190,8 +197,18 @@ namespace PhotoToPose.Editor
             Visible("progress", false);
         }
 
+        // Pass null on estimation failure. Never project world landmarks into this view.
+        internal void SetImageLandmarks(Vector2[] points, float[] confidence)
+        {
+            bool available = skeleton.SetPoints(points, confidence);
+            showSkeleton.SetEnabled(available);
+            showSkeleton.SetValueWithoutNotify(available);
+            Visible("skeleton", available);
+        }
+
         private void ReleaseImage()
         {
+            if (skeleton != null) SetImageLandmarks(null, null);
             if (preview != null) preview.image = null;
             if (texture) DestroyImmediate(texture);
             texture = null;

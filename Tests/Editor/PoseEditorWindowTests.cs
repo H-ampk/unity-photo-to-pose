@@ -131,6 +131,29 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator ClickSetupLinkAfterRebuild()
+        {
+            window.Show();
+            window.CreateGUI();
+            Root.Q<TextField>("python").SetValueWithoutNotify("");
+            window.RefreshEnvironment();
+            var link = Root.Q<Button>("setup-link");
+            var settings = Root.Q<Foldout>("settings");
+            int expansions = 0;
+            settings.RegisterValueChangedCallback(e => { if (e.newValue) expansions++; });
+            yield return null;
+            Root.Q<ScrollView>().ScrollTo(link);
+            yield return null;
+            foreach (var type in new[] { EventType.MouseDown, EventType.MouseUp })
+                window.SendEvent(new Event { type = type, button = 0,
+                    mousePosition = link.worldBound.center, clickCount = 1 });
+            yield return null;
+            Assert.AreEqual(1, expansions);
+            Assert.IsTrue(settings.value);
+            window.Close();
+        }
+
+        [UnityEngine.TestTools.UnityTest]
         public System.Collections.IEnumerator SubmitLinkFocusesFirstMissingPath()
         {
             window.Show();

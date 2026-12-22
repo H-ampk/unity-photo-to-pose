@@ -26,6 +26,7 @@
                 <ui:Button name="clear" text="×" class="icon" tooltip="Clear image" />
             </ui:VisualElement>
             <ui:Label name="image-error" class="error message" />
+            <ui:Toggle name="show-skeleton" text="Show Skeleton" />
         </ui:VisualElement>
         <ui:VisualElement class="section">
             <ui:VisualElement class="row heading">
