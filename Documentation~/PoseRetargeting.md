@@ -1,6 +1,6 @@
 # 関節方向から Humanoid のローカル回転へ
 
-`PoseRetargeter` は検証済みの世界座標33点と `BoneMap` から、基準姿勢に対するローカル回転を計算する。schema v1 と v2 は同じ `worldLandmarks` を使い、v2 の `imageLandmarks` は回転計算に使わない。Transform への書き込み、位置・スケールの変更、Undo、リセットは行わない。適用は #13 の担当。
+`PoseRetargeter` は検証済みの世界座標33点と `BoneMap` から、基準姿勢に対するローカル回転を計算する。schema v1 と v2 は同じ `worldLandmarks` を使い、v2 の `imageLandmarks` は回転計算に使わない。Transform への書き込み、位置・スケールの変更、Undo、リセットは行わない。適用と Reset は [PoseApplication.md](PoseApplication.md) を参照。
 
 ## 座標系と左右
 
@@ -49,7 +49,7 @@ if (!BoneMapper.TryMap(animator, out var map, out _) ||
 
 if (solution.TryGetLocalRotation(HumanBodyBones.LeftUpperArm, out var rotation))
 {
-    // #13 がまとめて適用する。ここでは Transform を書き換えない。
+    // PoseApplier がまとめて適用する。ここでは Transform を書き換えない。
 }
 ```
 

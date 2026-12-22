@@ -132,7 +132,7 @@ namespace PhotoToPose.Editor
 
             skipped.Add(Bone.LeftHand);
             skipped.Add(Bone.RightHand);
-            solution = new PoseSolution(solved, skipped);
+            solution = new PoseSolution(solved, skipped, rest);
             return solved.Count > 0;
         }
 

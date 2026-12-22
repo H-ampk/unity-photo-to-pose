@@ -1,0 +1,47 @@
+# 計算済み回転の適用とリセット
+
+`PoseApplier` は `PoseSolution` のローカル回転だけを、シーン内 Humanoid の対象ボーンへ書き込む。回転の再計算はしない。`PoseRest` は #12 の計算基準であり、Reset 用の復元状態ではない。
+
+## 役割の分離
+
+|状態|取得タイミング|用途|
+|---|---|---|
+|`PoseRest`|計算の直前。呼び出し側が保持する|方向とローカル回転の計算基準。適用後の姿勢を次の計算基準にしない|
+|Reset 基準|そのアバターへ初めてボーンを書いた直前|Reset で戻すローカル回転。現在の改変済み姿勢を保存し、T ポーズへは戻さない|
+
+2回目以降の Apply は、すでに保存したボーンの Reset 基準を上書きしない。まだ書いていないボーンは、初めて書く直前の回転を追加する。アバターごとに独立し、別アバターの保存状態は共有しない。Reset が成功したあとの次の Apply では、その時点の姿勢を新しい基準にする。
+
+## 適用
+
+1. メインスレッドで `BoneMapper.TryMap` する。永続アセット、Prefab Stage、プレビューシーン、無効な Animator / Avatar / 非 Humanoid は拒否する。
+2. `PoseSolution` が同じ Animator と `PoseRest` に結び付いていることを確認する。別アバター向けの計算結果は適用しない。
+3. `Solved` の対象だけを親から子の順に検証する。`Skipped` と手ボーンは変更しない。非有限、ゼロ Quaternion は拒否し、書き込み前に正規化する。
+4. 全対象の検証が終わるまで Transform を書かない。途中失敗時は適用開始直前の回転へ戻し、その Undo グループも取り消す。
+5. 1回の Apply を1回の Undo にまとめる。適用後に毎フレーム上書きしないので、手動調整できる。
+
+位置、スケール、骨長、Animator ルート、BlendShape、指、表情、Prefab 原本、シーンの自動保存は扱わない。Hips などの回転で子のワールド位置が変わることは正常。`Animator.Rebind()` は使わない。
+
+## Undo と Reset
+
+`Undo.IncrementCurrentGroup`、`Undo.RecordObjects`、`Undo.SetCurrentGroupName`、`Undo.CollapseUndoOperations` を使う。失敗時は `Undo.RevertAllDownToGroup` でその操作だけを戻し、以前の履歴は残す。Reset も Undo / Redo できる。Reset 基準は Undo 対象の Editor 専用オブジェクトに載せ、Undo / Redo と保存状態を揃える。
+
+Apply 前の Reset、Reset の連続実行は何も変更しない。Apply を Undo したあとは、その Apply が無かった状態に戻るので、直後の手動編集を Reset で消さない。
+
+## ドメインリロード
+
+適用済みのボーン回転はシーン上に残る。ウィンドウを閉じても姿勢は維持する。Reset 基準は `SessionState` に `GlobalObjectId` で残し、同じ Editor セッションのドメインリロード後も Reset できるようにする。Unity がドメインリロードで Undo 履歴を消すため、リロード前の Apply / Reset を Undo で戻すことはできない。Editor を終了すると SessionState も消える。アバターやボーンが破棄されていれば古い参照は捨てる。
+
+## 呼び出し例
+
+```csharp
+if (!BoneMapper.TryMap(animator, out var map, out _) ||
+    !PoseRetargeter.TryCaptureRest(map, out var rest) ||
+    !PoseRetargeter.TrySolve(pose, map, rest, out var solution) ||
+    !PoseApplier.TryApply(animator, solution))
+    return;
+
+// 手動調整のあと
+PoseApplier.TryReset(animator);
+```
+
+通常 UI の Apply / Reset ボタン接続は #14 の担当。

@@ -36,6 +36,10 @@ namespace PhotoToPose.Editor
         }
 
         internal Transform Root => root;
+        internal Animator Owner => owner;
+
+        internal bool BelongsTo(Animator animator) =>
+            animator && owner == animator && avatar && animator.avatar == avatar && root;
 
         internal bool Matches(BoneMap map)
         {

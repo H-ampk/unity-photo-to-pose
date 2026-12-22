@@ -9,15 +9,21 @@ namespace PhotoToPose.Editor
     {
         private readonly Dictionary<Bone, Quaternion> locals;
         private readonly HashSet<Bone> skipped;
+        private readonly PoseRest rest;
 
-        internal PoseSolution(Dictionary<Bone, Quaternion> rotations, HashSet<Bone> skippedBones)
+        internal PoseSolution(Dictionary<Bone, Quaternion> rotations, HashSet<Bone> skippedBones, PoseRest source)
         {
             locals = rotations;
             skipped = skippedBones;
+            rest = source;
         }
 
         internal IReadOnlyCollection<Bone> Solved => locals.Keys;
         internal IReadOnlyCollection<Bone> Skipped => skipped;
+        internal PoseRest Rest => rest;
+
+        internal bool Matches(Animator animator, BoneMap map) =>
+            rest != null && rest.BelongsTo(animator) && rest.Matches(map);
 
         internal bool TryGetLocalRotation(Bone id, out Quaternion rotation)
         {
