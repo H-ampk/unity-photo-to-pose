@@ -6,7 +6,7 @@ VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバタ
 
 [Python CLI](Documentation~/Setup.md) でPNG/JPEGから33点を推定できます。Unity の **Tools > Photo to Pose** で画像の選択・プレビュー、シーン内の Humanoid Animator の確認、Python とモデルのパス設定ができます。環境確認、推論連携、ポーズ適用、リセットは未接続です。モデルやPython環境は付属しません。
 
-開発用に構成を確認するには、リポジトリを取得し、別の検証用Unityプロジェクトで Package Manager の「Add package from disk」からルートの package.json を選びます。Unity 2022.3.22f1 で検証しています。プレビューは 32 MiB、16,777,216 画素、各辺 8192 px（GPU の上限が低い場合はその値）までです。EXIF による向き補正はプレビューに未実装のため、Python の推論時と向きが異なる場合があります。
+開発用に構成を確認するには、リポジトリを取得し、別の検証用Unityプロジェクトで Package Manager の「Add package from disk」からルートの package.json を選びます。Unity 2022.3.22f1 で検証しています。プレビューは 32 MiB、16,777,216 画素、各辺 8192 px（GPU の上限が低い場合はその値）までです。プレビューは JPEG の APP1 と PNG の eXIf から EXIF Orientation（1〜8）を読み、元画像を変更せずに向きを補正します。情報がない場合や解析できない場合は元の向きを使用します。
 
 ## English
 

@@ -39,9 +39,17 @@ namespace PhotoToPose.Editor
 
                 candidate = new Texture2D(2, 2, TextureFormat.RGBA32, false)
                     { hideFlags = HideFlags.HideAndDontSave };
-                if (!candidate.LoadImage(bytes, true) ||
+                int orientation = ExifOrientation.Read(bytes);
+                if (!candidate.LoadImage(bytes, orientation == 1) ||
                     candidate.width != width || candidate.height != height) return null;
 
+                if (orientation != 1)
+                {
+                    var corrected = ExifOrientation.Transform(candidate, orientation);
+                    UnityEngine.Object.DestroyImmediate(candidate);
+                    candidate = corrected;
+                    candidate.Apply(false, true);
+                }
                 var result = candidate;
                 candidate = null; // Ownership transfers to the window.
                 error = null;
