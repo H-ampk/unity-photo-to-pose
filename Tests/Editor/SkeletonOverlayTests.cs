@@ -46,6 +46,43 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void ParsedPoseControlsOverlay()
+        {
+            window.SelectImage(path);
+            foreach (string first in new[] {
+                "{\"x\":0.2,\"y\":0.3,\"visibility\":0.49,\"presence\":1}",
+                "{\"x\":0.2,\"y\":0.3,\"visibility\":1,\"presence\":0.49}",
+                "{\"x\":-0.1,\"y\":0.3,\"visibility\":1,\"presence\":1}" })
+            {
+                Assert.IsTrue(window.TrySetPoseResponse(PoseEstimatorTests.V2(first), out _, out _));
+                Assert.IsTrue(Toggle.enabledSelf && Toggle.value);
+                Assert.IsFalse(Overlay.IsPointVisible(0));
+                Assert.IsTrue(Overlay.IsPointVisible(1));
+            }
+        }
+
+        [TestCase(null)]
+        [TestCase("bad")]
+        [TestCase("{\"schemaVersion\":2,\"errorCode\":\"NO_PERSON\"}")]
+        public void FailedResponseClearsOverlay(string response)
+        {
+            window.SelectImage(path);
+            Assert.IsTrue(window.TrySetPoseResponse(PoseEstimatorTests.V2(), out _, out _));
+            Assert.IsFalse(window.TrySetPoseResponse(response, out _, out _));
+            Assert.IsFalse(Toggle.enabledSelf || Toggle.value || Overlay.HasData);
+        }
+
+        [Test]
+        public void WorldOnlySuccessClearsOverlay()
+        {
+            window.SelectImage(path);
+            var json = PoseEstimatorTests.V2();
+            Assert.IsTrue(window.TrySetPoseResponse(json, out _, out _));
+            Assert.IsTrue(window.TrySetPoseResponse(PoseEstimatorTests.Success(), out _, out _));
+            Assert.IsFalse(Toggle.enabledSelf || Toggle.value || Overlay.HasData);
+        }
+
+        [Test]
         public void NoDataAndToggle()
         {
             window.Show();

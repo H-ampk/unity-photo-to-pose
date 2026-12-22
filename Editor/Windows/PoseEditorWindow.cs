@@ -197,7 +197,28 @@ namespace PhotoToPose.Editor
             Visible("progress", false);
         }
 
-        // Pass null on estimation failure. Never project world landmarks into this view.
+        // The caller must supply a response for the current image, or null on failure.
+        internal bool TrySetPoseResponse(string json, out PoseData pose, out string errorCode)
+        {
+            bool success = PoseEstimator.TryParse(json, out pose, out errorCode);
+            if (!success || !pose.HasImageLandmarks)
+            {
+                SetImageLandmarks(null, null);
+                return success;
+            }
+
+            var points = new Vector2[PoseData.LandmarkCount];
+            var confidence = new float[points.Length];
+            for (int i = 0; i < points.Length; i++)
+            {
+                var point = pose.ImageLandmarks[i];
+                points[i] = new Vector2(point.X, point.Y);
+                confidence[i] = Mathf.Min(point.Visibility, point.Presence);
+            }
+            SetImageLandmarks(points, confidence);
+            return true;
+        }
+
         internal void SetImageLandmarks(Vector2[] points, float[] confidence)
         {
             bool available = skeleton.SetPoints(points, confidence);

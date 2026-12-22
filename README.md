@@ -8,7 +8,7 @@ VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバタ
 
 開発用に構成を確認するには、リポジトリを取得し、別の検証用Unityプロジェクトで Package Manager の「Add package from disk」からルートの package.json を選びます。Unity 2022.3.22f1 で検証しています。プレビューは 32 MiB、16,777,216 画素、各辺 8192 px（GPU の上限が低い場合はその値）までです。プレビューは JPEG の APP1 と PNG の eXIf から EXIF Orientation（1〜8）を読み、元画像を変更せずに向きを補正します。情報がない場合や解析できない場合は元の向きを使用します。
 
-**Show Skeleton** は補正後の画像に対する正規化座標33点を受け取ると、関節と接続線を重ねて表示します。描画は合成データで検証しました。現在の推論結果は世界座標のみで、画像座標の連携は未実装のため、通常の利用時は無効です。
+**Show Skeleton** は補正後の画像に対する正規化座標33点を受け取ると、関節と接続線を重ねて表示します。CLI の既定は世界座標のみの v1 です。[--schema-version 2](Documentation~/PoseSchema.md) を指定すると同じ推論から画像座標も取得できます。実出力を検証用コードから Unity に渡して描画を確認しました。Editor の推論ボタンとプロセス起動は未接続のため、通常操作では骨格は表示されません。
 
 ## English
 
@@ -16,7 +16,7 @@ A free, open-source Unity Editor extension that converts reference images into h
 
 The [Python CLI](Documentation~/Setup.md) estimates 33 landmarks locally on Windows CPUs. Open **Tools > Photo to Pose** to preview a photo, select a scene Humanoid Animator and configure Python and model paths. Environment checks, estimation in Unity, Apply and Reset are disabled. No Python environment or model is included.
 
-The preview applies EXIF orientations 1–8 to JPEG and PNG images without modifying the file. **Show Skeleton** renders 33 normalized image landmarks and has been tested with synthetic data. It remains disabled during normal use until the estimator supplies image coordinates. World coordinates are never used for the overlay.
+The preview applies EXIF orientations 1–8 to JPEG and PNG images without modifying the file. **Show Skeleton** renders 33 normalized image landmarks and has been tested with synthetic data. Use `--schema-version 2` for both image and world landmarks. The default remains v1. Actual CLI output was verified in Unity using a test harness. The editor does not yet launch the estimator. World coordinates are never used for the overlay.
 
 To inspect the package, clone this repository and select its package.json via Package Manager → Add package from disk in a separate test project. Installation and supported versions await validation.
 
