@@ -12,7 +12,9 @@ namespace PhotoToPose.Editor
         internal const float MinLength = 1e-5f;
 
         // MediaPipe world: +X subject's left, +Y down, -Z toward the camera / subject's front.
-        // Unity: +X avatar right, +Y up, +Z avatar forward. Axis flips keep a proper rotation.
+        // Unity: +X avatar right, +Y up, +Z avatar forward.
+        // ToUnity is a coordinate-frame map, not a rotation: diag(-1,-1,-1) has determinant -1.
+        // Bone swing is computed later with Quaternion.FromToRotation on the converted directions.
         internal static Vector3 ToUnity(Landmark point) => new Vector3(-point.X, -point.Y, -point.Z);
 
         private static readonly Bone[] Order =

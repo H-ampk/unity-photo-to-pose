@@ -118,6 +118,34 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void SchemaV1AndV2ShareWorldRotations()
+        {
+            var animator = Rig(true, 1f);
+            var landmarks = TPose();
+            Set(landmarks, 13, .22f, -.85f, -.08f);
+            Set(landmarks, 15, .22f, -1.15f, -.08f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            var v1 = new PoseData(1, landmarks, null);
+            var v2 = new PoseData(2, landmarks, ImagePoints(.2f, .3f));
+            var v2OtherImage = new PoseData(2, landmarks, ImagePoints(.8f, .7f));
+            Assert.IsFalse(v1.HasImageLandmarks);
+            Assert.IsTrue(v2.HasImageLandmarks);
+            Assert.AreEqual(1, v1.SchemaVersion);
+            Assert.AreEqual(2, v2.SchemaVersion);
+            Assert.IsTrue(PoseRetargeter.TrySolve(v1, map, rest, out var first));
+            Assert.IsTrue(PoseRetargeter.TrySolve(v2, map, rest, out var second));
+            Assert.IsTrue(PoseRetargeter.TrySolve(v2OtherImage, map, rest, out var third));
+            CollectionAssert.AreEqual(Quats(first), Quats(second));
+            CollectionAssert.AreEqual(Quats(first), Quats(third));
+            CollectionAssert.AreEquivalent(first.Skipped, second.Skipped);
+            Apply(animator, first);
+            Assert.Greater(bones[Bone.LeftHand].position.y, bones[Bone.LeftUpperArm].position.y + .15f);
+            Assert.Less(bones[Bone.LeftHand].position.x, 0);
+            Assert.Greater(bones[Bone.RightHand].position.x, 0);
+        }
+
+        [Test]
         public void RepeatedSolveDoesNotAccumulate()
         {
             var animator = Rig(true, 1.25f);
@@ -213,7 +241,15 @@ namespace PhotoToPose.Editor.Tests
             return solution;
         }
 
-        private static PoseData Data(Landmark[] pose) => new PoseData(pose);
+        private static PoseData Data(Landmark[] pose) => new PoseData(1, pose, null);
+
+        private static PoseData.ImageLandmark[] ImagePoints(float x, float y)
+        {
+            var image = new PoseData.ImageLandmark[PoseData.LandmarkCount];
+            for (int i = 0; i < image.Length; i++)
+                image[i] = new PoseData.ImageLandmark(x, y, 1, 1);
+            return image;
+        }
 
         private void Apply(Animator animator, PoseSolution solution)
         {

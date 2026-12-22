@@ -204,7 +204,7 @@ EXIF 補正後の画像の左上が原点。右向きの x を幅、下向きの
 
 [公式グラフのWORLD_LANDMARKS](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/modules/pose_landmark/pose_landmark_cpu.pbtxt)では左右の股関節の中点が原点で、1.0は推定距離1 mを表す。カメラからの絶対距離や画素数は表さない。
 
-[Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python) の pose_world_landmarks をそのまま渡す。正規化画像座標の説明は流用しない。公開サンプル `pose.jpg` の実測では、世界座標の +X が被写体本人の左、+Y が下、鼻側の Z が負であった。Unity への変換とルートの向きは [PoseRetargeting.md](PoseRetargeting.md) を参照。低信頼度や長さゼロの方向は回転計算から除く。
+[Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python) の pose_world_landmarks をそのまま渡す。正規化画像座標の説明は流用しない。公開サンプル `pose.jpg` の実測では、世界座標の +X が被写体本人の左、+Y が下、鼻側の Z が負であった。Unity への座標変換は回転ではなく、詳細とルートの向きは [PoseRetargeting.md](PoseRetargeting.md) を参照。v1 と v2 の `worldLandmarks` は同じ配列順で、回転計算は画像座標を使わない。低信頼度や長さゼロの方向は回転計算から除く。
 
 ## [MediaPipeの配列順](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/tasks/python/vision/pose_landmarker.py)
 
