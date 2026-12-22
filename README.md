@@ -4,7 +4,7 @@
 
 VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバターにポーズを付ける無料のUnity Editor拡張を開発しています。WindowsのCPUで処理し、写真を外部に送信せず、有料APIも使わない設計です。
 
-**現在は初期構成のみです。** Tools > Photo to Pose、画像読み込み、AI推論、ポーズ適用、保存は未実装です。モデルやPython環境は付属しません。
+[Python CLI](Documentation~/Setup.md) でPNG/JPEGから33点を推定できます。Unityのメニュー、推論連携、ポーズ適用、保存は未実装です。モデルやPython環境は付属しません。
 
 開発用に構成を確認するには、リポジトリを取得し、別の検証用Unityプロジェクトで Package Manager の「Add package from disk」からルートの package.json を選びます。対応バージョンと導入動作は検証待ちです。
 
@@ -12,7 +12,7 @@ VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバタ
 
 A free, open-source Unity Editor extension that converts reference images into humanoid avatar poses using local AI.
 
-**Scaffold only.** The planned workflow targets VRChat photography and avatar editing on Windows CPUs. Images will stay local. There is no menu, image loader, inference, retargeting or export yet. No Python environment or model is included.
+The [Python CLI](Documentation~/Setup.md) estimates 33 landmarks locally on Windows CPUs. Unity UI, process integration, retargeting and export are pending. No Python environment or model is included.
 
 To inspect the package, clone this repository and select its package.json via Package Manager → Add package from disk in a separate test project. Installation and supported versions await validation.
 

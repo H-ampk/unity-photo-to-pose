@@ -69,3 +69,21 @@ with mp.tasks.vision.PoseLandmarker.create_from_options(options) as detector:
 3. 検証プロジェクトの Packages/manifest.json のトップレベルに `"testables": ["com.h-ampk.photo-to-pose"]` を追加する。既存配列があれば要素を追記する。
 4. Consoleにコンパイルエラーがなく、Library/ScriptAssemblies に PhotoToPose.Editor.dll が生成されることを確認する。Window > General > Test Runner の EditMode で EditorAssemblyContainsPoseEstimator を検出し実行する。
 5. Editorを終了して同じプロジェクトを再度開き、導入状態、Console、テスト検出と実行結果を再確認する。Editor.logとテスト結果を記録する。メニューや姿勢推定の動作は対象外。
+
+## 姿勢推定CLI
+
+上記の検証用ディレクトリでモデルとサンプルのハッシュを確認し、リポジトリのルートに戻る。以下では検証用ディレクトリを $work とする。
+
+```powershell
+$env:POSE_MODEL = Join-Path $work 'pose_landmarker_full.task'
+$env:POSE_IMAGE = Join-Path $work 'pose.jpg'
+$python = Join-Path $work 'env/Scripts/python.exe'
+& $python Python~/estimate_pose.py --image $env:POSE_IMAGE --model $env:POSE_MODEL
+& $python -m unittest discover -s Python~/tests -v
+```
+
+CLI は引数で指定したローカルの単一人物の PNG/JPEG を EXIF 補正し、CPU で処理する。モデルの自動取得は行わない。標準出力は [PoseSchema v1](PoseSchema.md) の JSON 1件で、成功は終了値0、失敗は非ゼロ。標準出力や画像パスはログに保存しない。
+
+テスト用環境変数のいずれかがない場合、実推論テストはスキップされる。単体テストだけを実行する場合は discover に `-p test_unit.py` を追加する。オフライン検証ではセットアップ後にネットワークを切断して再実行する。
+
+引数の省略・値なし・空文字は、--image なら INVALID_IMAGE、--model なら MODEL_ERROR を返す。両方に不備がある場合は --image を優先する。未知の引数は推論前に拒否する。v1 に引数専用のエラーコードがないため、未知の引数には従来どおり INVALID_IMAGE を返す。
