@@ -91,16 +91,25 @@ class Parser(argparse.ArgumentParser):
         raise ValueError
 
 
-def main():
+def parse_request():
     parser = Parser(allow_abbrev=False)
-    parser.add_argument("--image")
-    parser.add_argument("--model")
+    # Let us classify missing values without inspecting argparse diagnostics.
+    parser.add_argument("--image", nargs="?")
+    parser.add_argument("--model", nargs="?")
     try:
         args = parser.parse_args()
     except ValueError:
-        response = failure("INVALID_IMAGE")
-    else:
-        response = estimate(args.image, args.model)
+        # Preserve the v1 fallback for unknown arguments.
+        return failure("INVALID_IMAGE")
+    if not args.image:
+        return failure("INVALID_IMAGE")
+    if not args.model:
+        return failure("MODEL_ERROR")
+    return estimate(args.image, args.model)
+
+
+def main():
+    response = parse_request()
     payload = json.dumps(response, allow_nan=False)
     sys.stdout.buffer.write((payload + "\n").encode("utf-8"))
     return int("errorCode" in response)
