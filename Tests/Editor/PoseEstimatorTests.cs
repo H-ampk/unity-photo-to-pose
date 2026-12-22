@@ -91,7 +91,23 @@ namespace PhotoToPose.Editor.Tests
         public void RejectsInvalidCoordinate(string value) =>
             Reject(Success().Replace("\"x\":0", "\"x\":" + value));
 
+        [Test]
+        public void AcceptsExactConfidenceEndpointsWithExponents()
+        {
+            string json = Success().Replace("\"visibility\":0", "\"visibility\":-0.0e5")
+                .Replace("\"presence\":1", "\"presence\":100.0e-2");
+            Assert.IsTrue(PoseEstimator.TryParse(json, out _, out _));
+        }
+
+        [Test]
+        public void RejectsRoundedConfidenceWithEscapedKey()
+        {
+            Reject(Success().Replace("\"presence\":1", "\"\\u0070resence\":0.10000000000000001e1"));
+        }
+
         [TestCase("-0.01")]
+        [TestCase("-1e-400")]
+        [TestCase("1.0000000000000001")]
         [TestCase("1.00000001")]
         public void RejectsConfidence(string value)
         {

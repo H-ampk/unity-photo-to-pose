@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
@@ -17,11 +18,45 @@ namespace PhotoToPose.Editor
             @"""(?>[a-zA-Z_]+|\\u[0-9a-fA-F]{4})*""|" +
             @"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?=[ \t\r\n,}\]]))*\z");
 
+        // Tokens already checked JSON syntax. Keep the original digits before Json.NET rounds them.
+        private static readonly Regex NumericProperty = new Regex(
+            @"""(?<key>[^""]+)""\s*:\s*(?<minus>-?)(?<whole>[0-9]+)" +
+            @"(?:\.(?<fraction>[0-9]+))?(?:[eE](?<exponent>[+-]?[0-9]+))?");
+
+        private static bool HasValidConfidence(string json)
+        {
+            foreach (Match match in NumericProperty.Matches(json))
+            {
+                var parts = match.Groups;
+                string key = Regex.Unescape(parts["key"].Value);
+                if (key != "visibility" && key != "presence")
+                    continue;
+
+                string fraction = parts["fraction"].Value;
+                string digits = (parts["whole"].Value + fraction).TrimStart('0');
+                if (digits.Length == 0)
+                    continue;
+                if (parts["minus"].Length != 0)
+                    return false;
+
+                // At this exponent the first significant digit is in the units place.
+                int unitExponent = fraction.Length - digits.Length + 1;
+                int exponent = 0;
+                if (parts["exponent"].Success && !int.TryParse(parts["exponent"].Value,
+                    NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
+                    return false;
+                if (exponent > unitExponent ||
+                    (exponent == unitExponent && digits.TrimEnd('0') != "1"))
+                    return false;
+            }
+            return true;
+        }
+
         internal static bool TryParse(string json, out PoseData pose, out string errorCode)
         {
             pose = null;
             errorCode = "INVALID_RESPONSE";
-            if (string.IsNullOrWhiteSpace(json) || !Tokens.IsMatch(json))
+            if (string.IsNullOrWhiteSpace(json) || !Tokens.IsMatch(json) || !HasValidConfidence(json))
                 return false;
 
             JObject root;
