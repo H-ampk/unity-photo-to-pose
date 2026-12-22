@@ -22,6 +22,6 @@ PythonRunnerはシェルを介さず引数を渡し、両出力を非同期に�
 
 ## 4. 回転の計算と適用
 
-BoneMapperでHumanoidを検証しHumanBodyBonesから肩・上腕・前腕・腰・大腿・下腿・足・首を取得。PoseRetargeterは左右非対称の基準姿勢で軸と奥行きを検証し、正規化した方向と初期姿勢の差をQuaternionで求め、親から順にローカル回転へ変換する。低信頼度、ゼロ長、任意ボーン欠落はスキップする。閾値と単眼画像のねじれ補正は検証課題。
+BoneMapperでHumanoidを検証しHumanBodyBonesから肩・上腕・前腕・腰・大腿・下腿・足・首を取得。PoseRetargeterは実測した世界座標の軸で左右と奥行きを合わせ、正規化した方向と基準姿勢の差をQuaternionで求め、親から順にローカル回転へ変換する。低信頼度、ゼロ長、任意ボーン欠落はスキップする。詳細は [PoseRetargeting.md](PoseRetargeting.md)。
 
 PoseApplierはPrefab編集モードと永続アセットを拒否。対象ごとに初回適用前の回転を保持し、Undoを一操作にまとめる。異なる体格で反復適用、Undo、リセット後の回転、位置・スケール・骨長の不変性、FBXとPrefabに差分がないことを確認する。
