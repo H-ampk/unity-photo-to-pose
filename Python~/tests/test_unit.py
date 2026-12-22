@@ -18,7 +18,7 @@ class Unit(unittest.TestCase):
 
     def run_result(self, result):
         with patch.object(pose, "load_image"), patch.object(
-            pose, "detect", return_value=result
+            pose, "detect", return_value=SimpleNamespace(pose_world_landmarks=result)
         ):
             return pose.estimate("image", "model")
 
