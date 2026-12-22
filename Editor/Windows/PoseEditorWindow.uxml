@@ -1,0 +1,81 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:editor="UnityEditor.UIElements">
+    <ui:ScrollView name="scroll" mode="Vertical" class="pose">
+        <ui:VisualElement class="row header">
+            <ui:VisualElement name="figure" />
+            <ui:Label text="Photo to Pose" class="title" />
+            <ui:Label name="version" class="muted grow" />
+            <ui:Button name="gear" class="icon" tooltip="Open Settings" />
+        </ui:VisualElement>
+        <ui:VisualElement class="section">
+            <ui:VisualElement class="row heading">
+                <ui:Label text="01" class="badge" />
+                <ui:Label text="Reference Image" class="grow" />
+                <ui:Button name="folder" class="icon" tooltip="Browse Image" />
+            </ui:VisualElement>
+            <ui:VisualElement name="drop">
+                <ui:VisualElement name="empty">
+                    <ui:Label text="Drop an image here" />
+                    <ui:Label text="or" class="muted" />
+                    <ui:Button name="browse" text="Browse Image" />
+                    <ui:Label text="PNG / JPEG" class="muted" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+            <ui:VisualElement class="row" name="file">
+                <ui:VisualElement name="picture" />
+                <ui:Label name="filename" class="grow" />
+                <ui:Button name="clear" text="×" class="icon" tooltip="Clear image" />
+            </ui:VisualElement>
+            <ui:Label name="image-error" class="error message" />
+            <ui:Toggle name="show-skeleton" text="Show Skeleton" />
+        </ui:VisualElement>
+        <ui:VisualElement class="section">
+            <ui:VisualElement class="row heading">
+                <ui:Label text="02" class="badge" />
+                <ui:Label text="Target Avatar" />
+            </ui:VisualElement>
+            <editor:ObjectField name="animator" allow-scene-objects="true" />
+            <ui:VisualElement name="avatar-state" class="row message">
+                <ui:Label name="status-icon" />
+                <ui:Label name="status" />
+            </ui:VisualElement>
+        </ui:VisualElement>
+        <ui:VisualElement class="section">
+            <ui:VisualElement class="row heading">
+                <ui:Label text="03" class="badge" />
+                <ui:Label text="Pose Estimation" />
+            </ui:VisualElement>
+            <ui:Button name="estimate" text="Estimate Pose" />
+            <ui:Button name="setup-link" text="Set Python and model paths in Settings." tooltip="Click to open Settings." />
+            <ui:Label name="environment" class="message muted" text="Estimator not connected." />
+            <ui:VisualElement name="progress">
+                <ui:Label name="progress-text" />
+                <ui:ProgressBar name="bar" />
+                <ui:Button name="cancel" text="Cancel" />
+            </ui:VisualElement>
+            <ui:Label name="estimate-error" class="error message" />
+        </ui:VisualElement>
+        <ui:VisualElement class="section">
+            <ui:VisualElement class="row heading">
+                <ui:Label text="04" class="badge" />
+                <ui:Label text="Apply Pose" />
+            </ui:VisualElement>
+            <ui:VisualElement class="row">
+                <ui:Button name="apply" class="grow" text="Apply" />
+                <ui:Button name="reset" class="grow" text="Reset" />
+            </ui:VisualElement>
+        </ui:VisualElement>
+        <ui:Foldout class="section" name="settings" text="Settings" value="false">
+            <ui:Label text="Python Executable" class="message" />
+            <ui:VisualElement class="row">
+                <ui:TextField name="python" class="grow" />
+                <ui:Button name="python-browse" text="Browse" />
+            </ui:VisualElement>
+            <ui:Label text="Model File" class="message" />
+            <ui:VisualElement class="row">
+                <ui:TextField name="model" class="grow" />
+                <ui:Button name="model-browse" text="Browse" />
+            </ui:VisualElement>
+            <ui:Button name="check" text="Check Environment" />
+        </ui:Foldout>
+    </ui:ScrollView>
+</ui:UXML>
