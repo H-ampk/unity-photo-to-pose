@@ -1,0 +1,6 @@
+{
+  "name": "PhotoToPose.Editor",
+  "includePlatforms": [
+    "Editor"
+  ]
+}

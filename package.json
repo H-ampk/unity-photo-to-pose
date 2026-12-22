@@ -1,0 +1,10 @@
+{
+  "name": "com.h-ampk.photo-to-pose",
+  "displayName": "Unity Photo to Pose",
+  "version": "0.0.1",
+  "description": "A free, open-source Unity Editor extension that converts reference images into humanoid avatar poses using local AI.",
+  "license": "MIT",
+  "author": {
+    "name": "H-ampk"
+  }
+}

@@ -1,0 +1,1 @@
+# Pin dependencies after Windows CPU validation. No runtime dependencies yet.
