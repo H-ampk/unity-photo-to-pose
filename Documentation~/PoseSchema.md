@@ -92,7 +92,7 @@ Unity配布のNewtonsoft.Jsonを使い、キーの有無、数値型、重複を
 
 [公式グラフのWORLD_LANDMARKS](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/modules/pose_landmark/pose_landmark_cpu.pbtxt)では左右の股関節の中点が原点で、1.0は推定距離1 mを表す。カメラからの絶対距離や画素数は表さない。
 
-[Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python) の pose_world_landmarks をそのまま渡す。確認した資料では世界座標の +X が画像の右か左か、+Y が上か下か、+Z が手前か奥かは確定できない。正規化画像座標の説明を流用しない。#12 では片腕を上げて前に伸ばすなど非対称の姿勢で、被写体の左右、鏡像、上下、奥行きを確認し、Unityの +X 右、+Y 上、+Z 前への変換とルートの向きを決める。低信頼度や長さゼロの方向は回転計算から除く。
+[Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python) の pose_world_landmarks をそのまま渡す。正規化画像座標の説明は流用しない。公開サンプル `pose.jpg` の実測では、世界座標の +X が被写体本人の左、+Y が下、鼻側の Z が負であった。Unity への変換とルートの向きは [PoseRetargeting.md](PoseRetargeting.md) を参照。低信頼度や長さゼロの方向は回転計算から除く。
 
 ## [MediaPipeの配列順](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/tasks/python/vision/pose_landmarker.py)
 

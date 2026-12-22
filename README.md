@@ -2,7 +2,7 @@
 
 ## 日本語
 
-VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバターにポーズを付ける無料のUnity Editor拡張を開発しています。WindowsのCPUで処理し、写真を外部に送信せず、有料APIも使わない設計です。
+VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバターにポーズを付ける無料のUnity Editor拡張を開発しています。WindowsのCPUで処理し、写真を外部に送信せず、有料APIも使わない設計です。回転計算の座標と左右は [PoseRetargeting.md](Documentation~/PoseRetargeting.md) を参照してください。
 
 [Python CLI](Documentation~/Setup.md) でPNG/JPEGから33点を推定できます。Unity の **Tools > Photo to Pose** で画像の選択・プレビュー、シーン内の Humanoid Animator の確認、Python とモデルのパス設定ができます。環境確認、推論連携、ポーズ適用、リセットは未接続です。モデルやPython環境は付属しません。
 
@@ -14,7 +14,7 @@ VRChatの撮影や改変に向け、参考写真から既存のHumanoidアバタ
 
 A free, open-source Unity Editor extension that converts reference images into humanoid avatar poses using local AI.
 
-The [Python CLI](Documentation~/Setup.md) estimates 33 landmarks locally on Windows CPUs. Open **Tools > Photo to Pose** to preview a photo, select a scene Humanoid Animator and configure Python and model paths. Environment checks, estimation in Unity, Apply and Reset are disabled. No Python environment or model is included.
+The [Python CLI](Documentation~/Setup.md) estimates 33 landmarks locally on Windows CPUs. Open **Tools > Photo to Pose** to preview a photo, select a scene Humanoid Animator and configure Python and model paths. Environment checks, estimation in Unity, Apply and Reset are disabled. No Python environment or model is included. See [PoseRetargeting.md](Documentation~/PoseRetargeting.md) for landmark axes and local rotation.
 
 The preview applies EXIF orientations 1–8 to JPEG and PNG images without modifying the file. **Show Skeleton** renders 33 normalized image landmarks and has been tested with synthetic data. It remains disabled during normal use until the estimator supplies image coordinates. World coordinates are never used for the overlay.
 
