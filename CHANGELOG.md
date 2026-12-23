@@ -8,3 +8,4 @@
 - Added PoseApplier to write solved Humanoid rotations with Undo and Reset.
 - Separated Neck and Head retargeting, and solved Foot when Toes are unmapped.
 - Used live skipped-parent and unmapped-intermediate rotations when converting child locals, and replaced six-axis Foot fallback with a continuous rest-forward direction.
+- Added PythonRunner and PoseEstimator process execution for schema v2 inference without blocking the Editor.

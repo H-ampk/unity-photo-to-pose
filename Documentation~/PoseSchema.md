@@ -6,7 +6,7 @@
 
 - Python（#7）は標準出力にUTF-8のJSONを1件だけ書く。成功は終了コード0、失敗は非ゼロ。診断は標準エラーに分け、画像、パス、生のJSONをログに残さない。非有限値は出力しない（Pythonでは `allow_nan=False`）。
 - Unity（#8）の `PoseEstimator.TryParse` は文字列を検証する。成功時のみ true と読み取り専用の PoseData を返し、errorCode は null。失敗時は false、pose は null。既知の失敗はそのコードを返し、契約違反はUnity内部専用の `INVALID_RESPONSE` とする。
-- #10 はUTF-8の復号と終了コードの照合を担当する。終了コードと形式が矛盾した場合も結果を破棄する。
+- #10 はUTF-8の復号と終了コードの照合を担当する。終了コードと形式が矛盾した場合も結果を破棄する。Unity からの起動は `--schema-version 2` を明示指定する。
 
 ## バージョン選択
 
