@@ -101,11 +101,19 @@ namespace PhotoToPose.Editor
 
             var solved = new Dictionary<Bone, Quaternion>();
             var skipped = new HashSet<Bone>();
+            var mapped = new HashSet<Transform>();
+            foreach (var id in BoneMap.Required)
+                if (rest.TryGetBone(id, out var required)) mapped.Add(required);
+            foreach (var id in BoneMap.Optional)
+                if (rest.TryGetBone(id, out var optional)) mapped.Add(optional);
+
+            // Mapped bones start from PoseRest so repeated solves stay rest-relative.
+            // Unmapped intermediates keep their live rotation; Apply never writes them.
             var locals = new Dictionary<Transform, Quaternion>();
             foreach (var t in rest.Hierarchy)
             {
-                if (!rest.TryGetLocal(t, out _, out var rotation, out _)) return false;
-                locals[t] = rotation;
+                if (!t || !rest.TryGetLocal(t, out _, out var rotation, out _)) return false;
+                locals[t] = mapped.Contains(t) ? rotation : t.localRotation;
             }
 
             foreach (var id in Order)
@@ -118,12 +126,14 @@ namespace PhotoToPose.Editor
                 if (!TryTargetRotation(id, bone, points, usable, rest, locals, out var world))
                 {
                     skipped.Add(id);
+                    KeepCurrent(bone, locals);
                     continue;
                 }
                 if (!TryParentWorld(bone, rest, locals, out _, out var parentWorld) ||
                     !TryLocal(parentWorld, world, out var local))
                 {
                     skipped.Add(id);
+                    KeepCurrent(bone, locals);
                     continue;
                 }
                 locals[bone] = local;
@@ -250,7 +260,7 @@ namespace PhotoToPose.Editor
         }
 
         // Toes are optional. When they are unmapped, use a rest child of the foot
-        // (for example an unmapped toe bone) or the rest axis closest to character forward.
+        // (for example an unmapped toe bone) or the continuous rest-forward local direction.
         private static bool TryFootDirection(Bone id, Transform bone, PoseRest rest,
             Dictionary<Transform, Quaternion> locals, out Vector3 direction)
         {
@@ -269,10 +279,10 @@ namespace PhotoToPose.Editor
                 direction = tipTo - from;
                 return TryNormalize(ref direction);
             }
-            if (!TryFootRestAxis(bone, rest, out var localAxis) ||
+            if (!TryFootRestForward(bone, rest, out var localForward) ||
                 !TryCurrentWorld(bone, rest, locals, out _, out var currentRot))
                 return false;
-            direction = currentRot * localAxis;
+            direction = currentRot * localForward;
             return TryNormalize(ref direction);
         }
 
@@ -300,26 +310,24 @@ namespace PhotoToPose.Editor
             return tip && TryCurrentWorld(tip, rest, locals, out _, out _);
         }
 
-        private static bool TryFootRestAxis(Transform foot, PoseRest rest, out Vector3 localAxis)
+        private static bool TryFootRestForward(Transform foot, PoseRest rest, out Vector3 localForward)
         {
-            localAxis = Vector3.forward;
+            localForward = Vector3.forward;
             if (!TryRestCharacterFrame(rest, out var restFrame) ||
                 !rest.TryGetWorld(foot, out _, out var restRot))
                 return false;
             var restForward = restFrame * Vector3.forward;
-            var axes = new[]
-            {
-                Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back
-            };
-            float best = -2f;
-            foreach (var axis in axes)
-            {
-                float score = Vector3.Dot(restRot * axis, restForward);
-                if (score <= best) continue;
-                best = score;
-                localAxis = axis;
-            }
-            return best > -2f;
+            localForward = Quaternion.Inverse(restRot) * restForward;
+            return TryNormalize(ref localForward);
+        }
+
+        // Skipped bones keep the live local rotation so children convert against the actual parent.
+        private static void KeepCurrent(Transform bone, Dictionary<Transform, Quaternion> locals)
+        {
+            if (!bone) return;
+            var live = bone.localRotation;
+            if (!Normalize(ref live)) live = bone.localRotation;
+            locals[bone] = live;
         }
 
         private static bool TryLandmarkDirection(Bone id, Vector3[] points, bool[] usable, out Vector3 direction)
