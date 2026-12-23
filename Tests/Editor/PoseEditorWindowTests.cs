@@ -77,6 +77,8 @@ namespace PhotoToPose.Editor.Tests
         [SetUp]
         public void SetUp()
         {
+            UnityEditor.EditorPrefs.DeleteKey("com.h-ampk.photo-to-pose.editor.v1.python");
+            UnityEditor.EditorPrefs.DeleteKey("com.h-ampk.photo-to-pose.editor.v1.model");
             folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
                 "画像 test " + Guid.NewGuid().ToString("N"))).FullName;
             window = ScriptableObject.CreateInstance<PoseEditorWindow>();
