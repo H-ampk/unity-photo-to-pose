@@ -23,32 +23,50 @@ namespace PhotoToPose.Editor
         internal int ExitCode { get; }
         internal string Stdout { get; }
         internal int ProcessId { get; }
+        internal bool StdoutExceeded { get; }
 
-        internal PythonRunResult(PythonRunStatus status, int exitCode, string stdout, int processId)
+        internal PythonRunResult(
+            PythonRunStatus status,
+            int exitCode,
+            string stdout,
+            int processId,
+            bool stdoutExceeded = false)
         {
             Status = status;
             ExitCode = exitCode;
             Stdout = stdout ?? "";
             ProcessId = processId;
+            StdoutExceeded = stdoutExceeded;
         }
     }
 
     [InitializeOnLoad]
     internal static class PythonRunner
     {
+        // Schema v2 worst-case payload is about 12 KiB. 1 MiB leaves a wide margin
+        // while still bounding retained stdout. stderr is diagnostic only.
+        internal const int StdoutByteLimit = 1024 * 1024;
+        internal const int StderrByteLimit = 64 * 1024;
+        private const int ReadBufferBytes = 4096;
+        private const int StreamDrainMilliseconds = 5000;
+
         private static readonly object Gate = new object();
         private static readonly List<Process> Active = new List<Process>();
         private static readonly Queue<Action> MainThreadWork = new Queue<Action>();
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly int MainThreadId;
         private static int lastProcessId;
+        private static int lifecycleEpoch;
+        private static bool shuttingDown;
+
+        internal static Action TestHoldAfterStart;
 
         static PythonRunner()
         {
             MainThreadId = Thread.CurrentThread.ManagedThreadId;
             EditorApplication.update += DrainMainThread;
-            AssemblyReloadEvents.beforeAssemblyReload += KillAll;
-            EditorApplication.quitting += KillAll;
+            AssemblyReloadEvents.beforeAssemblyReload += Shutdown;
+            EditorApplication.quitting += Shutdown;
         }
 
         internal static bool IsMainThread =>
@@ -62,6 +80,11 @@ namespace PhotoToPose.Editor
         internal static int LastProcessId
         {
             get { lock (Gate) return lastProcessId; }
+        }
+
+        internal static bool IsShuttingDown
+        {
+            get { lock (Gate) return shuttingDown; }
         }
 
         internal static void Post(Action action)
@@ -88,8 +111,34 @@ namespace PhotoToPose.Editor
 
         internal static void KillAll()
         {
+            StopTracked(false);
+        }
+
+        internal static void Shutdown()
+        {
+            StopTracked(true);
+        }
+
+        internal static void ResetLifecycle()
+        {
+            lock (Gate)
+            {
+                shuttingDown = false;
+                TestHoldAfterStart = null;
+            }
+        }
+
+        private static void StopTracked(bool shutdown)
+        {
             Process[] snapshot;
-            lock (Gate) snapshot = Active.ToArray();
+            lock (Gate)
+            {
+                if (shutdown)
+                    shuttingDown = true;
+                lifecycleEpoch++;
+                snapshot = Active.ToArray();
+            }
+
             foreach (var process in snapshot)
                 Stop(process);
         }
@@ -123,6 +172,14 @@ namespace PhotoToPose.Editor
             if (cancellationToken.IsCancellationRequested)
                 return new PythonRunResult(PythonRunStatus.Cancelled, -1, "", 0);
 
+            int epoch;
+            lock (Gate)
+            {
+                if (shuttingDown)
+                    return new PythonRunResult(PythonRunStatus.StartFailed, -1, "", 0);
+                epoch = lifecycleEpoch;
+            }
+
             var start = new ProcessStartInfo
             {
                 FileName = executable,
@@ -141,6 +198,8 @@ namespace PhotoToPose.Editor
 
             Process process = null;
             int processId = 0;
+            Task<BoundedRead> stdoutTask = null;
+            Task<BoundedRead> stderrTask = null;
             try
             {
                 process = new Process { StartInfo = start, EnableRaisingEvents = true };
@@ -149,10 +208,28 @@ namespace PhotoToPose.Editor
 
                 processId = process.Id;
                 lock (Gate) lastProcessId = processId;
-                Track(process);
+                HoldAfterStart();
 
-                var stdoutTask = process.StandardOutput.ReadToEndAsync();
-                var stderrTask = process.StandardError.ReadToEndAsync();
+                bool reject;
+                lock (Gate)
+                {
+                    reject = shuttingDown || lifecycleEpoch != epoch;
+                    if (!reject)
+                        Active.Add(process);
+                }
+
+                if (reject)
+                {
+                    Stop(process);
+                    return new PythonRunResult(
+                        cancellationToken.IsCancellationRequested
+                            ? PythonRunStatus.Cancelled
+                            : PythonRunStatus.StartFailed,
+                        -1, "", processId);
+                }
+
+                stdoutTask = ReadBoundedAsync(process.StandardOutput.BaseStream, StdoutByteLimit);
+                stderrTask = ReadBoundedAsync(process.StandardError.BaseStream, StderrByteLimit);
                 var deadline = DateTime.UtcNow + timeout;
                 var status = PythonRunStatus.Completed;
 
@@ -178,16 +255,20 @@ namespace PhotoToPose.Editor
                 if (!process.HasExited)
                     Stop(process);
 
-                string stdout = ReadCompleted(stdoutTask);
+                BoundedRead stdout = ReadCompleted(stdoutTask);
                 ReadCompleted(stderrTask);
                 int exitCode = process.HasExited ? process.ExitCode : -1;
                 if (status == PythonRunStatus.Completed && cancellationToken.IsCancellationRequested)
                     status = PythonRunStatus.Cancelled;
-                return new PythonRunResult(status, exitCode, stdout, processId);
+                if (stdout.Exceeded)
+                    return new PythonRunResult(status, exitCode, "", processId, true);
+                return new PythonRunResult(status, exitCode, stdout.Text, processId);
             }
             catch (Exception)
             {
                 Stop(process);
+                DrainQuietly(stdoutTask);
+                DrainQuietly(stderrTask);
                 return new PythonRunResult(
                     cancellationToken.IsCancellationRequested
                         ? PythonRunStatus.Cancelled
@@ -196,33 +277,92 @@ namespace PhotoToPose.Editor
             }
             finally
             {
+                Stop(process);
                 Untrack(process);
                 process?.Dispose();
             }
         }
 
-        private static string ReadCompleted(Task<string> read)
+        private static void HoldAfterStart()
         {
+            Action hold;
+            lock (Gate) hold = TestHoldAfterStart;
+            hold?.Invoke();
+        }
+
+        private static async Task<BoundedRead> ReadBoundedAsync(Stream stream, int limit)
+        {
+            var kept = new MemoryStream(Math.Min(limit, ReadBufferBytes));
+            var buffer = new byte[ReadBufferBytes];
+            bool exceeded = false;
             try
             {
-                if (!read.Wait(5000))
-                    return "";
-                return StripBom(read.Result ?? "");
+                while (true)
+                {
+                    int read = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+                    if (read <= 0)
+                        break;
+                    if (exceeded)
+                        continue;
+
+                    int remaining = limit - (int)kept.Length;
+                    if (read <= remaining)
+                    {
+                        kept.Write(buffer, 0, read);
+                    }
+                    else
+                    {
+                        if (remaining > 0)
+                            kept.Write(buffer, 0, remaining);
+                        exceeded = true;
+                    }
+                }
+
+                if (exceeded)
+                    return new BoundedRead("", true);
+
+                try
+                {
+                    return new BoundedRead(StripBom(Utf8.GetString(kept.ToArray())), false);
+                }
+                catch (DecoderFallbackException)
+                {
+                    return new BoundedRead("", false);
+                }
             }
             catch (Exception)
             {
-                return "";
+                return new BoundedRead("", exceeded);
             }
+            finally
+            {
+                kept.Dispose();
+            }
+        }
+
+        private static BoundedRead ReadCompleted(Task<BoundedRead> read)
+        {
+            try
+            {
+                if (read == null || !read.Wait(StreamDrainMilliseconds))
+                    return new BoundedRead("", false);
+                return read.Result;
+            }
+            catch (Exception)
+            {
+                return new BoundedRead("", false);
+            }
+        }
+
+        private static void DrainQuietly(Task<BoundedRead> read)
+        {
+            try { read?.Wait(StreamDrainMilliseconds); }
+            catch (Exception) { }
         }
 
         private static string StripBom(string text)
         {
             return text.Length > 0 && text[0] == '\uFEFF' ? text.Substring(1) : text;
-        }
-
-        private static void Track(Process process)
-        {
-            lock (Gate) Active.Add(process);
         }
 
         private static void Untrack(Process process)
@@ -243,6 +383,18 @@ namespace PhotoToPose.Editor
 
             try { process.WaitForExit(2000); }
             catch (Exception) { }
+        }
+
+        private readonly struct BoundedRead
+        {
+            internal readonly string Text;
+            internal readonly bool Exceeded;
+
+            internal BoundedRead(string text, bool exceeded)
+            {
+                Text = text ?? "";
+                Exceeded = exceeded;
+            }
         }
     }
 }
