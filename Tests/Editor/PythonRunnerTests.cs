@@ -317,7 +317,16 @@ namespace PhotoToPose.Editor.Tests
             var first = RunStub();
             yield return WaitUntil(() => entered.IsSet && PythonRunner.LastProcessId != 0, 5);
             int pid = PythonRunner.LastProcessId;
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsTrue(IsAlive(pid));
+
+            var shutdown = Stopwatch.StartNew();
             PythonRunner.Shutdown();
+            shutdown.Stop();
+            Assert.Less(shutdown.Elapsed.TotalSeconds, 5);
+            Assert.IsFalse(first.IsCompleted);
+            Assert.IsFalse(IsAlive(pid));
+
             release.Set();
             yield return Wait(first);
             Assert.AreEqual(PythonRunStatus.StartFailed, first.Result.Status);
@@ -331,6 +340,73 @@ namespace PhotoToPose.Editor.Tests
             Assert.AreEqual(last, PythonRunner.LastProcessId);
             Assert.AreEqual(0, PythonRunner.ActiveCount);
             Assert.IsTrue(PythonRunner.IsShuttingDown);
+        }
+
+        [UnityTest]
+        public IEnumerator ShutdownStopsConcurrentStartsBeforeWorkersResume()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB", "sleep");
+            using var release = new ManualResetEventSlim(false);
+            int enteredCount = 0;
+            PythonRunner.TestHoldAfterStart = () =>
+            {
+                Interlocked.Increment(ref enteredCount);
+                release.Wait(TimeSpan.FromSeconds(10));
+            };
+
+            var runs = new[] { RunStub(), RunStub(), RunStub() };
+            yield return WaitUntil(() => Volatile.Read(ref enteredCount) == 3 && PythonRunner.ManagedProcessIds.Length == 3, 8);
+            int[] pids = PythonRunner.ManagedProcessIds;
+            Assert.AreEqual(3, pids.Length);
+            foreach (int pid in pids)
+                Assert.IsTrue(IsAlive(pid));
+
+            PythonRunner.Shutdown();
+            foreach (var run in runs)
+                Assert.IsFalse(run.IsCompleted);
+            foreach (int pid in pids)
+                Assert.IsFalse(IsAlive(pid));
+
+            release.Set();
+            foreach (var run in runs)
+            {
+                yield return Wait(run);
+                Assert.AreEqual(PythonRunStatus.StartFailed, run.Result.Status);
+            }
+
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsTrue(PythonRunner.IsShuttingDown);
+        }
+
+        [UnityTest]
+        public IEnumerator ShutdownDuringStartFailureDoesNotHang()
+        {
+            var failed = PythonRunner.RunAsync(
+                "missing-python-xyz.exe",
+                new List<string> { stub, "--image", image, "--model", model, "--schema-version", "2" },
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None);
+            PythonRunner.Shutdown();
+            yield return Wait(failed, 8);
+            Assert.AreEqual(PythonRunStatus.StartFailed, failed.Result.Status);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsTrue(PythonRunner.IsShuttingDown);
+
+            PythonRunner.Shutdown();
+            var later = RunStub();
+            yield return Wait(later);
+            Assert.AreEqual(PythonRunStatus.StartFailed, later.Result.Status);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+        }
+
+        [Test]
+        public void ShutdownCanBeCalledRepeatedly()
+        {
+            PythonRunner.Shutdown();
+            PythonRunner.Shutdown();
+            PythonRunner.KillAll();
+            Assert.IsTrue(PythonRunner.IsShuttingDown);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
         }
 
         [UnityTest]

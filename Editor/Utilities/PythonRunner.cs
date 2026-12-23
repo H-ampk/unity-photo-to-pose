@@ -49,9 +49,11 @@ namespace PhotoToPose.Editor
         internal const int StderrByteLimit = 64 * 1024;
         private const int ReadBufferBytes = 4096;
         private const int StreamDrainMilliseconds = 5000;
+        private const int StartHandoffMilliseconds = 5000;
 
         private static readonly object Gate = new object();
         private static readonly List<Process> Active = new List<Process>();
+        private static readonly List<StartLease> Starting = new List<StartLease>();
         private static readonly Queue<Action> MainThreadWork = new Queue<Action>();
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly int MainThreadId;
@@ -75,6 +77,27 @@ namespace PhotoToPose.Editor
         internal static int ActiveCount
         {
             get { lock (Gate) return Active.Count; }
+        }
+
+        internal static int[] ManagedProcessIds
+        {
+            get
+            {
+                lock (Gate)
+                {
+                    var ids = new List<int>(Active.Count + Starting.Count);
+                    CollectProcessIds(Active, ids);
+                    for (int i = 0; i < Starting.Count; i++)
+                    {
+                        Process process = Starting[i].Process;
+                        if (process == null) continue;
+                        try { ids.Add(process.Id); }
+                        catch (Exception) { }
+                    }
+
+                    return ids.ToArray();
+                }
+            }
         }
 
         internal static int LastProcessId
@@ -130,17 +153,83 @@ namespace PhotoToPose.Editor
 
         private static void StopTracked(bool shutdown)
         {
-            Process[] snapshot;
+            StartLease[] pending;
+            Process[] tracked;
             lock (Gate)
             {
                 if (shutdown)
                     shuttingDown = true;
                 lifecycleEpoch++;
-                snapshot = Active.ToArray();
+                pending = Starting.ToArray();
+                tracked = Active.ToArray();
             }
+
+            WaitForStartHandoff(pending);
+
+            Process[] snapshot;
+            lock (Gate) snapshot = SnapshotManagedProcesses(tracked, pending);
 
             foreach (var process in snapshot)
                 Stop(process);
+
+            lock (Gate) snapshot = SnapshotManagedProcesses(tracked, pending);
+            foreach (var process in snapshot)
+                Stop(process);
+        }
+
+        private static void WaitForStartHandoff(StartLease[] pending)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(StartHandoffMilliseconds);
+            lock (Gate)
+            {
+                while (HasIncompleteStart(pending))
+                {
+                    int remaining = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+                    if (remaining <= 0)
+                        return;
+                    Monitor.Wait(Gate, remaining);
+                }
+            }
+        }
+
+        private static bool HasIncompleteStart(StartLease[] pending)
+        {
+            for (int i = 0; i < pending.Length; i++)
+            {
+                if (!pending[i].StartCompleted)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static Process[] SnapshotManagedProcesses(Process[] tracked, StartLease[] pending)
+        {
+            var processes = new List<Process>(tracked.Length + pending.Length);
+            for (int i = 0; i < tracked.Length; i++)
+                AddProcess(processes, tracked[i]);
+
+            for (int i = 0; i < pending.Length; i++)
+                AddProcess(processes, pending[i].Process);
+
+            return processes.ToArray();
+        }
+
+        private static void AddProcess(List<Process> processes, Process process)
+        {
+            if (process != null && !processes.Contains(process))
+                processes.Add(process);
+        }
+
+        private static void CollectProcessIds(List<Process> processes, List<int> ids)
+        {
+            for (int i = 0; i < processes.Count; i++)
+            {
+                Process process = processes[i];
+                if (process == null) continue;
+                try { ids.Add(process.Id); }
+                catch (Exception) { }
+            }
         }
 
         private static void DrainMainThread()
@@ -197,25 +286,58 @@ namespace PhotoToPose.Editor
             start.EnvironmentVariables["PYTHONUTF8"] = "1";
 
             Process process = null;
+            StartLease lease = null;
             int processId = 0;
             Task<BoundedRead> stdoutTask = null;
             Task<BoundedRead> stderrTask = null;
             try
             {
                 process = new Process { StartInfo = start, EnableRaisingEvents = true };
-                if (!process.Start())
+                lock (Gate)
+                {
+                    if (shuttingDown)
+                        return new PythonRunResult(PythonRunStatus.StartFailed, -1, "", 0);
+                    epoch = lifecycleEpoch;
+                    lease = new StartLease { Process = process };
+                    Starting.Add(lease);
+                }
+
+                bool started;
+                try
+                {
+                    started = process.Start();
+                }
+                catch (Exception)
+                {
+                    CompleteStart(lease, null);
+                    throw;
+                }
+
+                if (!started)
+                {
+                    CompleteStart(lease, null);
                     return new PythonRunResult(PythonRunStatus.StartFailed, -1, "", 0);
+                }
 
                 processId = process.Id;
-                lock (Gate) lastProcessId = processId;
+                lock (Gate)
+                {
+                    lastProcessId = processId;
+                    lease.StartCompleted = true;
+                    Monitor.PulseAll(Gate);
+                }
+
                 HoldAfterStart();
 
                 bool reject;
                 lock (Gate)
                 {
                     reject = shuttingDown || lifecycleEpoch != epoch;
+                    Starting.Remove(lease);
+                    lease = null;
                     if (!reject)
                         Active.Add(process);
+                    Monitor.PulseAll(Gate);
                 }
 
                 if (reject)
@@ -277,9 +399,34 @@ namespace PhotoToPose.Editor
             }
             finally
             {
+                ReleaseLease(lease, process);
                 Stop(process);
                 Untrack(process);
                 process?.Dispose();
+            }
+        }
+
+        private static void CompleteStart(StartLease lease, Process process)
+        {
+            if (lease == null) return;
+            lock (Gate)
+            {
+                lease.Process = process;
+                lease.StartCompleted = true;
+                Monitor.PulseAll(Gate);
+            }
+        }
+
+        private static void ReleaseLease(StartLease lease, Process process)
+        {
+            if (lease == null) return;
+            lock (Gate)
+            {
+                if (lease.Process == null)
+                    lease.Process = process;
+                lease.StartCompleted = true;
+                Starting.Remove(lease);
+                Monitor.PulseAll(Gate);
             }
         }
 
@@ -395,6 +542,12 @@ namespace PhotoToPose.Editor
                 Text = text ?? "";
                 Exceeded = exceeded;
             }
+        }
+
+        private sealed class StartLease
+        {
+            internal Process Process;
+            internal bool StartCompleted;
         }
     }
 }
