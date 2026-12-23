@@ -105,6 +105,7 @@
     border-bottom-color: var(--link-hover);
 }
 #reset, #model-browse, #python-browse { margin-left: 8px; }
+#apply-status { font-size: 12px; }
 #settings { margin: 0; }
 #settings .unity-foldout__toggle { -unity-font-style: bold; font-size: 14px; color: var(--text); }
 #settings .unity-foldout__content { margin-left: 0; background-color: var(--panel); padding: 0 8px 8px 8px; }
