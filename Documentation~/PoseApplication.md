@@ -15,7 +15,7 @@
 
 1. メインスレッドで `BoneMapper.TryMap` する。永続アセット、Prefab Stage、プレビューシーン、無効な Animator / Avatar / 非 Humanoid は拒否する。
 2. `PoseSolution` が同じ Animator と `PoseRest` に結び付いていることを確認する。別アバター向けの計算結果は適用しない。
-3. `Solved` の対象だけを親から子の順に検証する。`Skipped` と手ボーンは変更しない。非有限、ゼロ Quaternion は拒否し、書き込み前に正規化する。
+3. `Solved` の対象だけを親から子の順に検証する。`Skipped` と手ボーンは変更しない。スキップした親を初期姿勢へ戻さない。非有限、ゼロ Quaternion は拒否し、書き込み前に正規化する。
 4. 全対象の検証が終わるまで Transform を書かない。途中失敗時は適用開始直前の回転へ戻し、その Undo グループも取り消す。
 5. 1回の Apply を1回の Undo にまとめる。適用後に毎フレーム上書きしないので、手動調整できる。
 
