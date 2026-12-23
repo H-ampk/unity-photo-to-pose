@@ -42,6 +42,45 @@ namespace PhotoToPose.Editor
             return TryFind(animator, out _);
         }
 
+        // Capture the retargeting rest pose. After Apply, reconstruct from the stored
+        // baseline so a later solve does not treat the posed avatar as the new rest.
+        internal static bool TryCaptureReferenceRest(Animator animator, out PoseRest rest)
+        {
+            rest = null;
+            if (!IsMainThread()) return false;
+            if (!BoneMapper.TryMap(animator, out var map, out _)) return false;
+            Prune();
+            if (!TryFind(animator, out var baseline) || baseline.bones.Count == 0)
+                return PoseRetargeter.TryCaptureRest(map, out rest);
+
+            var snapshot = new List<Write>();
+            foreach (var bone in animator.GetComponentsInChildren<Transform>(true))
+            {
+                if (!bone) continue;
+                snapshot.Add(new Write(bone, bone.localRotation));
+            }
+
+            try
+            {
+                var writes = new List<Write>(baseline.bones.Count);
+                foreach (var pair in baseline.bones)
+                {
+                    if (!pair.Key || !BoneMapper.BelongsTo(animator.transform, pair.Key)) return false;
+                    var rotation = pair.Value;
+                    if (!PoseRetargeter.Normalize(ref rotation)) return false;
+                    writes.Add(new Write(pair.Key, rotation));
+                }
+                writes.Sort((a, b) => Depth(a.bone).CompareTo(Depth(b.bone)));
+                foreach (var write in writes)
+                    write.bone.localRotation = write.rotation;
+                return PoseRetargeter.TryCaptureRest(map, out rest);
+            }
+            finally
+            {
+                Restore(snapshot);
+            }
+        }
+
         internal static bool TryApply(Animator animator, PoseSolution solution)
         {
             if (!IsMainThread() || solution == null) return false;

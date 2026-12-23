@@ -191,6 +191,20 @@ namespace PhotoToPose.Editor
             catch (ObjectDisposedException) { }
         }
 
+        // Drop the current request so a late completion is STALE even if it also cancelled.
+        internal static void InvalidateEstimate()
+        {
+            CancellationTokenSource run;
+            lock (EstimateGate)
+            {
+                activeRequestId = ++nextRequestId;
+                run = activeRun;
+                activeRun = null;
+            }
+            try { run?.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
         internal static Task<PoseEstimateResult> EstimateAsync(
             string pythonExecutable,
             string imagePath,

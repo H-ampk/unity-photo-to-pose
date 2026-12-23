@@ -101,6 +101,7 @@ namespace PhotoToPose.Editor
 
             var solved = new Dictionary<Bone, Quaternion>();
             var skipped = new HashSet<Bone>();
+            var reasons = new Dictionary<Bone, PoseSkipReason>();
             var mapped = new HashSet<Transform>();
             foreach (var id in BoneMap.Required)
                 if (rest.TryGetBone(id, out var required)) mapped.Add(required);
@@ -120,19 +121,19 @@ namespace PhotoToPose.Editor
             {
                 if (!rest.TryGetBone(id, out var bone))
                 {
-                    skipped.Add(id);
+                    Skip(id, PoseSkipReason.MissingBone, skipped, reasons);
                     continue;
                 }
                 if (!TryTargetRotation(id, bone, points, usable, rest, locals, out var world))
                 {
-                    skipped.Add(id);
+                    Skip(id, ClassifySkip(id, usable), skipped, reasons);
                     KeepCurrent(bone, locals);
                     continue;
                 }
                 if (!TryParentWorld(bone, rest, locals, out _, out var parentWorld) ||
                     !TryLocal(parentWorld, world, out var local))
                 {
-                    skipped.Add(id);
+                    Skip(id, PoseSkipReason.SolveFailed, skipped, reasons);
                     KeepCurrent(bone, locals);
                     continue;
                 }
@@ -140,11 +141,74 @@ namespace PhotoToPose.Editor
                 solved[id] = local;
             }
 
-            skipped.Add(Bone.LeftHand);
-            skipped.Add(Bone.RightHand);
-            solution = new PoseSolution(solved, skipped, rest);
+            Skip(Bone.LeftHand, PoseSkipReason.Unsupported, skipped, reasons);
+            Skip(Bone.RightHand, PoseSkipReason.Unsupported, skipped, reasons);
+            solution = new PoseSolution(solved, skipped, reasons, rest);
             return solved.Count > 0;
         }
+
+        private static void Skip(
+            Bone id,
+            PoseSkipReason reason,
+            HashSet<Bone> skipped,
+            Dictionary<Bone, PoseSkipReason> reasons)
+        {
+            skipped.Add(id);
+            reasons[id] = reason;
+        }
+
+        private static PoseSkipReason ClassifySkip(Bone id, bool[] usable) =>
+            LandmarksReady(id, usable) ? PoseSkipReason.InvalidDirection : PoseSkipReason.LowConfidence;
+
+        private static bool LandmarksReady(Bone id, bool[] usable)
+        {
+            switch (id)
+            {
+                case Bone.Hips:
+                    return usable[11] && usable[12] && usable[23] && usable[24];
+                case Bone.Spine:
+                case Bone.Chest:
+                case Bone.UpperChest:
+                    return usable[11] && usable[12] && usable[23] && usable[24];
+                case Bone.Neck:
+                    return usable[11] && usable[12] && HeadLandmarksReady(usable);
+                case Bone.Head:
+                    return usable[0] && HeadLandmarksReady(usable);
+                case Bone.LeftShoulder:
+                    return usable[11] && usable[12];
+                case Bone.RightShoulder:
+                    return usable[11] && usable[12];
+                case Bone.LeftUpperArm:
+                    return usable[11] && usable[13];
+                case Bone.RightUpperArm:
+                    return usable[12] && usable[14];
+                case Bone.LeftLowerArm:
+                    return usable[13] && usable[15];
+                case Bone.RightLowerArm:
+                    return usable[14] && usable[16];
+                case Bone.LeftUpperLeg:
+                    return usable[23] && usable[25];
+                case Bone.RightUpperLeg:
+                    return usable[24] && usable[26];
+                case Bone.LeftLowerLeg:
+                    return usable[25] && usable[27];
+                case Bone.RightLowerLeg:
+                    return usable[26] && usable[28];
+                case Bone.LeftFoot:
+                    return usable[27] && usable[31];
+                case Bone.RightFoot:
+                    return usable[28] && usable[32];
+                case Bone.LeftToes:
+                    return usable[29] && usable[31];
+                case Bone.RightToes:
+                    return usable[30] && usable[32];
+                default:
+                    return false;
+            }
+        }
+
+        private static bool HeadLandmarksReady(bool[] usable) =>
+            (usable[7] && usable[8]) || (usable[2] && usable[5]);
 
         private static bool TryTargetRotation(Bone id, Transform bone, Vector3[] points, bool[] usable,
             PoseRest rest, Dictionary<Transform, Quaternion> locals, out Quaternion world)
