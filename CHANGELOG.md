@@ -6,3 +6,4 @@
 - Added Humanoid bone mapping validation.
 - Added PoseRetargeter to convert world landmarks into local Humanoid rotations.
 - Added PoseApplier to write solved Humanoid rotations with Undo and Reset.
+- Separated Neck and Head retargeting, and solved Foot when Toes are unmapped.

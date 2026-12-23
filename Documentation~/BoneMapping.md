@@ -74,7 +74,7 @@ if (map.TryGetBone(HumanBodyBones.LeftUpperArm, out var arm) &&
 |LowerArm|肘から手首 13→15、14→16|
 |UpperLeg|腰から膝 23→25、24→26|
 |LowerLeg|膝から足首 25→27、26→28|
-|Foot|足首から足先 27→31、28→32。かかと 29・30 も参考にできる|
+|Foot|足首から足先 27→31、28→32。Toes が無くてもこの方向を使う。かかと 29・30 も参考にできる|
 
 関節点は位置であり、そのままボーン回転にはならない。座標軸、左右、基準姿勢との差、ねじれの扱いは [PoseRetargeting.md](PoseRetargeting.md) で決める。低信頼度、非有限値、ゼロ長を計算から除外する。補助ボーンを含む実際の親とマップ上の祖先は異なる場合がある。
 
