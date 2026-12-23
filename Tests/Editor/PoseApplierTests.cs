@@ -1,0 +1,659 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using Bone = UnityEngine.HumanBodyBones;
+using Landmark = PhotoToPose.Editor.PoseData.Landmark;
+using Object = UnityEngine.Object;
+
+namespace PhotoToPose.Editor.Tests
+{
+    internal class PoseApplierTests
+    {
+        private readonly List<Object> generated = new List<Object>();
+        private readonly Dictionary<Bone, Transform> bones = new Dictionary<Bone, Transform>();
+
+        [SetUp]
+        public void SetUp()
+        {
+            Undo.ClearAll();
+            PoseApplier.ClearBaselines();
+            bones.Clear();
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            PoseApplier.ClearBaselines();
+            Undo.ClearAll();
+            foreach (var asset in generated)
+                if (asset) Object.DestroyImmediate(asset);
+            generated.Clear();
+            bones.Clear();
+        }
+
+        [Test]
+        public void AppliesSingleBone()
+        {
+            var animator = Rig(true, 1f);
+            var restPose = Rotations(animator);
+            var solution = Solve(animator, RaisedLeftArm());
+            Assert.IsTrue(solution.TryGetLocalRotation(Bone.LeftUpperArm, out var target));
+            var single = Single(animator, Bone.LeftUpperArm, target);
+            Assert.IsTrue(PoseApplier.TryApply(animator, single));
+            AssertRotation(bones[Bone.LeftUpperArm], target);
+            foreach (var pair in restPose)
+                if (pair.Key != bones[Bone.LeftUpperArm])
+                    AssertRotation(pair.Key, pair.Value);
+        }
+
+        [Test]
+        public void AppliesMultipleBones()
+        {
+            var animator = Rig(true, 1f);
+            var solution = Solve(animator, BentLimbs());
+            Assert.Greater(solution.Solved.Count, 1);
+            Assert.IsTrue(PoseApplier.TryApply(animator, solution));
+            foreach (var id in solution.Solved)
+            {
+                Assert.IsTrue(solution.TryGetLocalRotation(id, out var rotation));
+                Assert.IsTrue(bones.TryGetValue(id, out var bone));
+                AssertRotation(bone, rotation);
+            }
+        }
+
+        [Test]
+        public void AppliesFullBodyPose()
+        {
+            var animator = Rig(true, 1f);
+            var solution = Solve(animator, RaisedLeftArm());
+            Assert.IsTrue(PoseApplier.TryApply(animator, solution));
+            Assert.Greater(bones[Bone.LeftHand].position.y, bones[Bone.LeftUpperArm].position.y + .15f);
+            Assert.Less(bones[Bone.LeftHand].position.x, 0);
+            Assert.Greater(bones[Bone.RightHand].position.x, 0);
+        }
+
+        [Test]
+        public void RepeatsSamePoseWithoutDrift()
+        {
+            var animator = Rig(true, 1.2f);
+            var first = Solve(animator, RaisedLeftArm());
+            Assert.IsTrue(PoseApplier.TryApply(animator, first));
+            var posed = Snapshot(animator);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(first.Rest.Matches(map));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, first.Rest, out var second));
+            Assert.IsTrue(PoseApplier.TryApply(animator, second));
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+        }
+
+        [Test]
+        public void AppliesDifferentPosesInSequence()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rest, out var raised));
+            Assert.IsTrue(PoseApplier.TryApply(animator, raised));
+            var afterFirst = bones[Bone.LeftHand].position;
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(BentLimbs()), map, rest, out var bent));
+            Assert.IsTrue(PoseApplier.TryApply(animator, bent));
+            Assert.AreNotEqual(afterFirst, bones[Bone.LeftHand].position);
+            Assert.Greater((bones[Bone.LeftHand].position - bones[Bone.LeftLowerArm].position).normalized.z, .7f);
+        }
+
+        [Test]
+        public void KeepsSkippedBones()
+        {
+            var animator = Rig(true, 1f);
+            var pose = TPose();
+            pose[13] = new Landmark(pose[13].X, pose[13].Y, pose[13].Z, .2f, 1);
+            var skipped = bones[Bone.LeftUpperArm].localRotation;
+            var hand = bones[Bone.LeftHand].localRotation;
+            var solution = Solve(animator, pose);
+            Assert.IsTrue(solution.WasSkipped(Bone.LeftUpperArm));
+            Assert.IsTrue(PoseApplier.TryApply(animator, solution));
+            AssertRotation(bones[Bone.LeftUpperArm], skipped);
+            AssertRotation(bones[Bone.LeftHand], hand);
+            Assert.IsTrue(solution.TryGetLocalRotation(Bone.RightUpperArm, out var right));
+            AssertRotation(bones[Bone.RightUpperArm], right);
+        }
+
+        [Test]
+        public void IsolatesMultipleAvatars()
+        {
+            var first = Rig(true, 1f);
+            var firstBones = new Dictionary<Bone, Transform>(bones);
+            var firstBefore = firstBones[Bone.LeftUpperArm].localRotation;
+            var second = Rig(false, 1.4f);
+            var secondBones = new Dictionary<Bone, Transform>(bones);
+            Assert.IsTrue(PoseApplier.TryApply(first, Solve(first, RaisedLeftArm(), firstBones)));
+            Assert.AreNotEqual(firstBefore, firstBones[Bone.LeftUpperArm].localRotation);
+            AssertRotation(secondBones[Bone.LeftUpperArm], Quaternion.identity);
+            Assert.IsTrue(PoseApplier.TryApply(second, Solve(second, BentLimbs(), secondBones)));
+            Assert.IsTrue(PoseApplier.TryReset(first));
+            AssertRotation(firstBones[Bone.LeftUpperArm], firstBefore);
+            Assert.AreNotEqual(Quaternion.identity, secondBones[Bone.LeftLowerArm].localRotation);
+        }
+
+        [Test]
+        public void ApplyUndoRestoresPose()
+        {
+            var animator = Rig(true, 1f);
+            var before = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            CollectionAssert.AreNotEqual(before, Snapshot(animator));
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(before, Snapshot(animator));
+        }
+
+        [Test]
+        public void ApplyUndoRedoReappliesPose()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            var posed = Snapshot(animator);
+            Undo.PerformUndo();
+            Undo.PerformRedo();
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+        }
+
+        [Test]
+        public void ApplyThenResetRestoresBaseline()
+        {
+            var animator = Rig(true, 1f);
+            bones[Bone.LeftUpperArm].localRotation = Quaternion.Euler(0, 0, 18);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            CollectionAssert.AreNotEqual(baseline, Snapshot(animator));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(baseline, Snapshot(animator));
+        }
+
+        [Test]
+        public void TwoAppliesThenResetRestoresOriginal()
+        {
+            var animator = Rig(true, 1f);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rest, out var raised));
+            Assert.IsTrue(PoseApplier.TryApply(animator, raised));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(BentLimbs()), map, rest, out var bent));
+            Assert.IsTrue(PoseApplier.TryApply(animator, bent));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(baseline, Snapshot(animator));
+        }
+
+        [Test]
+        public void ResetUndoRestoresAppliedPose()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            var posed = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+        }
+
+        [Test]
+        public void ResetUndoRedoRestoresBaseline()
+        {
+            var animator = Rig(true, 1f);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            Undo.PerformUndo();
+            Undo.PerformRedo();
+            CollectionAssert.AreEqual(baseline, Snapshot(animator));
+        }
+
+        [Test]
+        public void ResetAfterManualAdjustmentRestoresBaseline()
+        {
+            var animator = Rig(true, 1f);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            bones[Bone.Head].localRotation = Quaternion.Euler(12, 8, 0);
+            var hand = Quaternion.Euler(0, 25, 0);
+            bones[Bone.LeftHand].localRotation = hand;
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            AssertRotation(bones[Bone.Head], Quaternion.identity);
+            AssertRotation(bones[Bone.LeftHand], hand);
+            foreach (var pair in bones)
+                if (pair.Key != Bone.LeftHand && pair.Key != Bone.RightHand)
+                    AssertRotation(pair.Value, Quaternion.identity);
+        }
+
+        [Test]
+        public void ResetBeforeApplyDoesNothing()
+        {
+            var animator = Rig(true, 1f);
+            var before = Snapshot(animator);
+            Assert.IsFalse(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(before, Snapshot(animator));
+        }
+
+        [Test]
+        public void ConsecutiveResetIsSafe()
+        {
+            var animator = Rig(true, 1f);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            Assert.IsFalse(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(baseline, Snapshot(animator));
+        }
+
+        [Test]
+        public void ReapplyAfterResetCapturesNewBaseline()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            bones[Bone.RightUpperArm].localRotation = Quaternion.Euler(0, 0, -22);
+            var next = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, BentLimbs())));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(next, Snapshot(animator));
+        }
+
+        [Test]
+        public void ResetAfterUndoDoesNotRewriteUnrelatedEdits()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Undo.PerformUndo();
+            bones[Bone.Head].localRotation = Quaternion.Euler(0, 15, 0);
+            var edited = Snapshot(animator);
+            Assert.IsFalse(PoseApplier.HasBaseline(animator));
+            Assert.IsFalse(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(edited, Snapshot(animator));
+        }
+
+        [Test]
+        public void ResetAfterAvatarSwitchUsesOwnBaseline()
+        {
+            var first = Rig(true, 1f);
+            var firstBones = new Dictionary<Bone, Transform>(bones);
+            var firstBaseline = firstBones.ToDictionary(p => p.Key, p => p.Value.localRotation);
+            var second = Rig(true, 1f);
+            var secondBones = new Dictionary<Bone, Transform>(bones);
+            Assert.IsTrue(PoseApplier.TryApply(first, Solve(first, RaisedLeftArm(), firstBones)));
+            Assert.IsFalse(PoseApplier.TryReset(second));
+            Assert.IsTrue(PoseApplier.TryReset(first));
+            foreach (var pair in firstBaseline)
+                AssertRotation(firstBones[pair.Key], pair.Value);
+            AssertRotation(secondBones[Bone.LeftUpperArm], Quaternion.identity);
+        }
+
+        [Test]
+        public void SecondApplyDoesNotOverwriteBaseline()
+        {
+            var animator = Rig(true, 1f);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rest, out var raised));
+            Assert.IsTrue(PoseApplier.TryApply(animator, raised));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(TPose()), map, rest, out var tpose));
+            Assert.IsTrue(PoseApplier.TryApply(animator, tpose));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(baseline, Snapshot(animator));
+        }
+
+        [Test]
+        public void SecondApplyWithSkippedKneeKeepsFootAndSupportsUndoRedoReset()
+        {
+            var animator = Rig(true, 1f);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            var pose = Warrior();
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var first));
+            Assert.IsTrue(PoseApplier.TryApply(animator, first));
+            var afterFirst = Snapshot(animator);
+            var keptLower = bones[Bone.LeftLowerLeg].localRotation;
+            pose[25] = new Landmark(pose[25].X, pose[25].Y, pose[25].Z, .2f, 1);
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var second));
+            Assert.IsTrue(second.WasSkipped(Bone.LeftLowerLeg));
+            Assert.IsTrue(first.TryGetLocalRotation(Bone.LeftFoot, out var firstFoot));
+            Assert.IsTrue(second.TryGetLocalRotation(Bone.LeftFoot, out var secondFoot));
+            Assert.Less(Quaternion.Angle(firstFoot, secondFoot), .05f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, second));
+            AssertRotation(bones[Bone.LeftLowerLeg], keptLower);
+            var expected = PoseRetargeter.ToUnity(pose[31]) - PoseRetargeter.ToUnity(pose[27]);
+            Assert.IsTrue(PoseRetargeter.TryNormalize(ref expected));
+            var actual = (bones[Bone.LeftToes].position - bones[Bone.LeftFoot].position).normalized;
+            Assert.Greater(Vector3.Dot(actual, expected), .95f);
+            var afterSecond = Snapshot(animator);
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(afterFirst, Snapshot(animator));
+            Undo.PerformRedo();
+            CollectionAssert.AreEqual(afterSecond, Snapshot(animator));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(baseline, Snapshot(animator));
+        }
+
+        [Test]
+        public void PreservesPositionsScalesLengthsAndRoot()
+        {
+            var animator = Rig(false, .8f);
+            var locals = animator.GetComponentsInChildren<Transform>(true)
+                .Select(t => (t, t.localPosition, t.localScale)).ToArray();
+            var lengths = new[]
+            {
+                Vector3.Distance(bones[Bone.LeftUpperArm].position, bones[Bone.LeftLowerArm].position),
+                Vector3.Distance(bones[Bone.RightUpperLeg].position, bones[Bone.RightLowerLeg].position)
+            };
+            var root = animator.transform;
+            var rootState = (root.localPosition, root.localRotation, root.localScale);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            foreach (var item in locals)
+            {
+                Assert.AreEqual(item.localPosition, item.t.localPosition);
+                Assert.AreEqual(item.localScale, item.t.localScale);
+            }
+            Assert.AreEqual(lengths[0], Vector3.Distance(bones[Bone.LeftUpperArm].position, bones[Bone.LeftLowerArm].position), 1e-4);
+            Assert.AreEqual(lengths[1], Vector3.Distance(bones[Bone.RightUpperLeg].position, bones[Bone.RightLowerLeg].position), 1e-4);
+            Assert.AreEqual(rootState, (root.localPosition, root.localRotation, root.localScale));
+        }
+
+        [Test]
+        public void PreservesBlendShapes()
+        {
+            var animator = Rig(true, 1f);
+            var mesh = new Mesh();
+            generated.Add(mesh);
+            mesh.vertices = new[] { Vector3.zero, Vector3.up, Vector3.right };
+            mesh.AddBlendShapeFrame("Smile", 100, new[] { Vector3.up, Vector3.zero, Vector3.zero }, null, null);
+            var body = new GameObject("Body");
+            body.transform.SetParent(animator.transform, false);
+            var renderer = body.AddComponent<SkinnedMeshRenderer>();
+            renderer.sharedMesh = mesh;
+            renderer.SetBlendShapeWeight(0, 42);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Assert.AreEqual(42, renderer.GetBlendShapeWeight(0));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            Assert.AreEqual(42, renderer.GetBlendShapeWeight(0));
+        }
+
+        [Test]
+        public void RejectsInvalidAnimator()
+        {
+            Assert.IsFalse(PoseApplier.TryApply(null, null));
+            var animator = Rig(true, 1f);
+            var solution = Solve(animator, TPose());
+            Object.DestroyImmediate(animator);
+            Assert.IsFalse(PoseApplier.TryApply(animator, solution));
+            Assert.IsFalse(PoseApplier.TryReset(animator));
+        }
+
+        [Test]
+        public void RejectsNonHumanoid()
+        {
+            var root = new GameObject("Generic");
+            generated.Add(root);
+            var avatar = AvatarBuilder.BuildGenericAvatar(root, "");
+            generated.Add(avatar);
+            var animator = root.AddComponent<Animator>();
+            animator.avatar = avatar;
+            var human = Rig(true, 1f);
+            Assert.IsFalse(PoseApplier.TryApply(animator, Solve(human, TPose())));
+        }
+
+        [Test]
+        public void RejectsDestroyedBone()
+        {
+            var animator = Rig(true, 1f);
+            var solution = Solve(animator, RaisedLeftArm());
+            var before = bones[Bone.RightUpperArm].localRotation;
+            Object.DestroyImmediate(bones[Bone.LeftHand].gameObject);
+            Assert.IsFalse(PoseApplier.TryApply(animator, solution));
+            AssertRotation(bones[Bone.RightUpperArm], before);
+        }
+
+        [Test]
+        public void RejectsInvalidQuaternionWithoutPartialApply()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            var before = Snapshot(animator);
+            Assert.IsFalse(PoseApplier.TryApply(animator, Broken(rest, Bone.LeftUpperArm, new Quaternion(float.NaN, 0, 0, 1))));
+            Assert.IsFalse(PoseApplier.TryApply(animator, Broken(rest, Bone.LeftUpperArm, new Quaternion(float.PositiveInfinity, 0, 0, 1))));
+            Assert.IsFalse(PoseApplier.TryApply(animator, Broken(rest, Bone.LeftUpperArm, new Quaternion(0, 0, 0, 0))));
+            CollectionAssert.AreEqual(before, Snapshot(animator));
+        }
+
+        [Test]
+        public void RejectsSolutionForAnotherAvatar()
+        {
+            var first = Rig(true, 1f);
+            var firstBones = new Dictionary<Bone, Transform>(bones);
+            var solution = Solve(first, RaisedLeftArm(), firstBones);
+            var second = Rig(true, 1f);
+            var before = Snapshot(second);
+            Assert.IsFalse(PoseApplier.TryApply(second, solution));
+            CollectionAssert.AreEqual(before, Snapshot(second));
+        }
+
+        [Test]
+        public void RejectsPrefabAssetAndKeepsPrefabUnchanged()
+        {
+            var original = Rig(true, 1f);
+            var avatar = original.avatar;
+            original.avatar = null;
+            string path = "Assets/PoseApplier-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var prefab = PrefabUtility.SaveAsPrefabAsset(original.gameObject, path);
+                var prefabAnimator = prefab.GetComponent<Animator>();
+                var scene = Rig(true, 1f);
+                var solution = Solve(scene, RaisedLeftArm());
+                Assert.IsFalse(PoseApplier.TryApply(prefabAnimator, solution));
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+                generated.Add(instance);
+                var animator = instance.GetComponent<Animator>();
+                animator.avatar = avatar;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+                Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+                Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+                Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rest, out var posed));
+                string prefabJson = EditorJsonUtility.ToJson(prefab.transform);
+                Assert.IsTrue(PoseApplier.TryApply(animator, posed));
+                Assert.AreEqual(prefabJson, EditorJsonUtility.ToJson(prefab.transform));
+                Assert.IsTrue(PrefabUtility.IsPartOfPrefabInstance(instance));
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void RejectsPreviewScene()
+        {
+            var preview = EditorSceneManager.NewPreviewScene();
+            try
+            {
+                var animator = Rig(true, 1f);
+                var solution = Solve(animator, TPose());
+                SceneManager.MoveGameObjectToScene(animator.gameObject, preview);
+                Assert.IsFalse(PoseApplier.TryApply(animator, solution));
+            }
+            finally { EditorSceneManager.ClosePreviewScene(preview); }
+        }
+
+        private PoseSolution Solve(Animator animator, Landmark[] pose, Dictionary<Bone, Transform> mapBones = null)
+        {
+            if (mapBones != null)
+            {
+                bones.Clear();
+                foreach (var pair in mapBones) bones[pair.Key] = pair.Value;
+            }
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out var issues),
+                string.Join(", ", issues.Select(i => i.Issue + " " + i.BoneId)));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var solution));
+            return solution;
+        }
+
+        private static PoseSolution Single(Animator animator, Bone id, Quaternion rotation)
+        {
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            return new PoseSolution(new Dictionary<Bone, Quaternion> { { id, rotation } },
+                new HashSet<Bone>(), rest);
+        }
+
+        private static PoseSolution Broken(PoseRest rest, Bone id, Quaternion rotation) =>
+            new PoseSolution(new Dictionary<Bone, Quaternion> { { id, rotation } }, new HashSet<Bone>(), rest);
+
+        private static PoseData Data(Landmark[] pose) => new PoseData(1, pose, null);
+
+        private static Dictionary<Transform, Quaternion> Rotations(Animator animator) =>
+            animator.GetComponentsInChildren<Transform>(true).ToDictionary(t => t, t => t.localRotation);
+
+        private static void AssertRotation(Transform bone, Quaternion expected) =>
+            Assert.Less(Quaternion.Angle(bone.localRotation, expected), .05f, bone.name);
+
+        private string[] Snapshot(Animator animator) =>
+            animator.GetComponentsInChildren<Transform>(true)
+                .Select(t => t.name + t.localPosition + t.localRotation + t.localScale).ToArray();
+
+        private Animator Rig(bool full, float scale)
+        {
+            bones.Clear();
+            var root = new GameObject("Applier");
+            generated.Add(root);
+            root.transform.localScale = Vector3.one * scale;
+            var avatar = BuildRig(root, full, bones);
+            generated.Add(avatar);
+            Assert.IsTrue(avatar.isValid && avatar.isHuman);
+            var animator = root.AddComponent<Animator>();
+            animator.avatar = avatar;
+            return animator;
+        }
+
+        private static Avatar BuildRig(GameObject root, bool full, Dictionary<Bone, Transform> expected)
+        {
+            var human = new List<HumanBone>();
+            var skeleton = new List<SkeletonBone>();
+            float height = full ? 1.1f : .8f;
+            Transform Add(Transform parent, Bone? id, float x, float y, float z = 0)
+            {
+                var t = parent ? new GameObject((full ? "part_" : "node-") + skeleton.Count).transform
+                    : root.transform;
+                if (parent)
+                {
+                    t.SetParent(parent, false);
+                    t.localPosition = new Vector3(x, y * height, z);
+                }
+                if (id.HasValue)
+                {
+                    expected[id.Value] = t;
+                    human.Add(new HumanBone { boneName = t.name, humanName = id.Value.ToString(),
+                        limit = new HumanLimit { useDefaultValues = true } });
+                }
+                skeleton.Add(new SkeletonBone { name = t.name, position = t.localPosition,
+                    rotation = t.localRotation, scale = t.localScale });
+                return t;
+            }
+
+            var armature = Add(Add(null, null, 0, 0), null, 0, 0);
+            var hips = Add(armature, Bone.Hips, 0, 1);
+            var spine = Add(hips, Bone.Spine, 0, .2f);
+            var torso = spine;
+            if (full)
+            {
+                torso = Add(spine, Bone.Chest, 0, .15f);
+                torso = Add(torso, null, 0, .05f);
+                torso = Add(torso, Bone.UpperChest, 0, .1f);
+            }
+            var neck = full ? Add(torso, Bone.Neck, 0, .12f) : torso;
+            Add(neck, Bone.Head, 0, full ? .15f : .55f);
+            foreach (bool left in new[] { true, false })
+            {
+                int side = left ? -1 : 1;
+                var thigh = Add(hips, left ? Bone.LeftUpperLeg : Bone.RightUpperLeg, side * .1f, 0);
+                var shin = Add(thigh, left ? Bone.LeftLowerLeg : Bone.RightLowerLeg, 0, -.45f);
+                var foot = Add(shin, left ? Bone.LeftFoot : Bone.RightFoot, 0, -.45f);
+                if (full) Add(foot, left ? Bone.LeftToes : Bone.RightToes, 0, -.05f, .15f);
+                var shoulder = full ? Add(torso, left ? Bone.LeftShoulder : Bone.RightShoulder,
+                    side * .08f, .05f) : torso;
+                var arm = Add(shoulder, left ? Bone.LeftUpperArm : Bone.RightUpperArm,
+                    side * (full ? .12f : .2f), full ? 0 : .35f);
+                if (full) arm = Add(arm, null, side * .1f, 0);
+                var forearm = Add(arm, left ? Bone.LeftLowerArm : Bone.RightLowerArm, side * .2f, 0);
+                Add(forearm, left ? Bone.LeftHand : Bone.RightHand, side * .25f, 0);
+            }
+            return AvatarBuilder.BuildHumanAvatar(root, new HumanDescription
+                { human = human.ToArray(), skeleton = skeleton.ToArray() });
+        }
+
+        private static Landmark[] TPose()
+        {
+            var p = new Landmark[33];
+            for (int i = 0; i < p.Length; i++) p[i] = new Landmark(0, 0, -.05f, 1, 1);
+            Set(p, 0, 0, -.72f, -.12f);
+            Set(p, 7, .08f, -.7f, -.04f);
+            Set(p, 8, -.08f, -.7f, -.04f);
+            Set(p, 11, .22f, -.5f, -.06f);
+            Set(p, 12, -.22f, -.5f, -.06f);
+            Set(p, 13, .48f, -.5f, -.06f);
+            Set(p, 14, -.48f, -.5f, -.06f);
+            Set(p, 15, .74f, -.5f, -.06f);
+            Set(p, 16, -.74f, -.5f, -.06f);
+            Set(p, 23, .1f, 0, 0);
+            Set(p, 24, -.1f, 0, 0);
+            Set(p, 25, .12f, .42f, 0);
+            Set(p, 26, -.12f, .42f, 0);
+            Set(p, 27, .12f, .86f, 0);
+            Set(p, 28, -.12f, .86f, 0);
+            Set(p, 29, .12f, .9f, .04f);
+            Set(p, 30, -.12f, .9f, .04f);
+            Set(p, 31, .12f, .88f, -.1f);
+            Set(p, 32, -.12f, .88f, -.1f);
+            return p;
+        }
+
+        private static Landmark[] RaisedLeftArm()
+        {
+            var pose = TPose();
+            Set(pose, 13, .22f, -.85f, -.08f);
+            Set(pose, 15, .22f, -1.15f, -.08f);
+            return pose;
+        }
+
+        private static Landmark[] BentLimbs()
+        {
+            var pose = TPose();
+            Set(pose, 13, .45f, -.5f, -.08f);
+            Set(pose, 15, .45f, -.5f, -.38f);
+            Set(pose, 26, -.12f, .35f, -.28f);
+            Set(pose, 28, -.12f, .7f, -.08f);
+            return pose;
+        }
+
+        private static Landmark[] Warrior()
+        {
+            var p = TPose();
+            Set(p, 23, .16f, 0f, 0f);
+            Set(p, 24, -.16f, 0f, 0f);
+            Set(p, 25, .34f, .36f, -.08f);
+            Set(p, 27, .50f, .72f, .02f);
+            Set(p, 29, .50f, .76f, .06f);
+            Set(p, 31, .48f, .74f, -.12f);
+            Set(p, 26, -.40f, .10f, -.14f);
+            Set(p, 28, -.38f, .50f, .06f);
+            Set(p, 30, -.38f, .54f, .10f);
+            Set(p, 32, -.42f, .48f, -.08f);
+            return p;
+        }
+
+        private static void Set(Landmark[] pose, int index, float x, float y, float z) =>
+            pose[index] = new Landmark(x, y, z, 1, 1);
+    }
+}

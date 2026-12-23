@@ -5,3 +5,6 @@
 - Added UPM scaffolding, bilingual documentation and the MVP plan.
 - Added Humanoid bone mapping validation.
 - Added PoseRetargeter to convert world landmarks into local Humanoid rotations.
+- Added PoseApplier to write solved Humanoid rotations with Undo and Reset.
+- Separated Neck and Head retargeting, and solved Foot when Toes are unmapped.
+- Used live skipped-parent and unmapped-intermediate rotations when converting child locals, and replaced six-axis Foot fallback with a continuous rest-forward direction.

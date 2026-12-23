@@ -101,11 +101,19 @@ namespace PhotoToPose.Editor
 
             var solved = new Dictionary<Bone, Quaternion>();
             var skipped = new HashSet<Bone>();
+            var mapped = new HashSet<Transform>();
+            foreach (var id in BoneMap.Required)
+                if (rest.TryGetBone(id, out var required)) mapped.Add(required);
+            foreach (var id in BoneMap.Optional)
+                if (rest.TryGetBone(id, out var optional)) mapped.Add(optional);
+
+            // Mapped bones start from PoseRest so repeated solves stay rest-relative.
+            // Unmapped intermediates keep their live rotation; Apply never writes them.
             var locals = new Dictionary<Transform, Quaternion>();
             foreach (var t in rest.Hierarchy)
             {
-                if (!rest.TryGetLocal(t, out _, out var rotation, out _)) return false;
-                locals[t] = rotation;
+                if (!t || !rest.TryGetLocal(t, out _, out var rotation, out _)) return false;
+                locals[t] = mapped.Contains(t) ? rotation : t.localRotation;
             }
 
             foreach (var id in Order)
@@ -118,12 +126,14 @@ namespace PhotoToPose.Editor
                 if (!TryTargetRotation(id, bone, points, usable, rest, locals, out var world))
                 {
                     skipped.Add(id);
+                    KeepCurrent(bone, locals);
                     continue;
                 }
                 if (!TryParentWorld(bone, rest, locals, out _, out var parentWorld) ||
                     !TryLocal(parentWorld, world, out var local))
                 {
                     skipped.Add(id);
+                    KeepCurrent(bone, locals);
                     continue;
                 }
                 locals[bone] = local;
@@ -132,7 +142,7 @@ namespace PhotoToPose.Editor
 
             skipped.Add(Bone.LeftHand);
             skipped.Add(Bone.RightHand);
-            solution = new PoseSolution(solved, skipped);
+            solution = new PoseSolution(solved, skipped, rest);
             return solved.Count > 0;
         }
 
@@ -141,6 +151,7 @@ namespace PhotoToPose.Editor
         {
             world = Quaternion.identity;
             if (id == Bone.Hips) return TryHips(points, usable, rest, locals, bone, out world);
+            if (id == Bone.Head) return TryHead(points, usable, rest, bone, out world);
             if (!TryCurrentDirection(id, bone, rest, locals, out var from) ||
                 !TryLandmarkDirection(id, points, usable, out var to) ||
                 !TrySwing(from, to, rest, locals, bone, out world))
@@ -157,16 +168,70 @@ namespace PhotoToPose.Editor
                 !TryAxis(points, usable, 23, 24, out var targetRight) ||
                 !TryFrame(targetRight, shoulderMid - hipMid, out var targetFrame))
                 return false;
-            if (!rest.TryGetBone(Bone.LeftUpperLeg, out var leftLeg) ||
-                !rest.TryGetBone(Bone.RightUpperLeg, out var rightLeg) ||
-                !rest.TryGetWorld(leftLeg, out var leftPos, out _) ||
-                !rest.TryGetWorld(rightLeg, out var rightPos, out _) ||
-                !TryRestTorsoUp(rest, out var restUp) ||
-                !TryFrame(rightPos - leftPos, restUp, out var restFrame) ||
+            if (!TryRestCharacterFrame(rest, out var restFrame) ||
                 !TryCurrentWorld(hips, rest, locals, out _, out var currentWorld))
                 return false;
             world = targetFrame * Quaternion.Inverse(restFrame) * currentWorld;
             return Normalize(ref world);
+        }
+
+        // Head orientation is a full frame from ears or eyes plus the nose.
+        // The desired world rotation is taken from the rest pose, then converted with the
+        // already-solved parent so Neck rotation is not applied twice.
+        private static bool TryHead(Vector3[] points, bool[] usable, PoseRest rest, Transform head,
+            out Quaternion world)
+        {
+            world = Quaternion.identity;
+            if (!TryHeadFrame(points, usable, out var targetFrame) ||
+                !TryRestCharacterFrame(rest, out var restFrame) ||
+                !rest.TryGetWorld(head, out _, out var restWorld))
+                return false;
+            world = targetFrame * Quaternion.Inverse(restFrame) * restWorld;
+            return Normalize(ref world);
+        }
+
+        private static bool TryHeadFrame(Vector3[] points, bool[] usable, out Quaternion frame)
+        {
+            frame = Quaternion.identity;
+            if (!TryHeadRight(points, usable, out var right) ||
+                !TryHeadCenter(points, usable, out var center) ||
+                !usable[0] ||
+                !TryDirection(center, points[0], out var forward))
+                return false;
+            var up = Vector3.Cross(forward, right);
+            return TryFrame(right, up, out frame);
+        }
+
+        private static bool TryHeadRight(Vector3[] points, bool[] usable, out Vector3 right)
+        {
+            if (TryAxis(points, usable, 7, 8, out right)) return true;
+            return TryAxis(points, usable, 2, 5, out right);
+        }
+
+        private static bool TryHeadCenter(Vector3[] points, bool[] usable, out Vector3 center)
+        {
+            if (TryMid(points, usable, 7, 8, out center)) return true;
+            return TryMid(points, usable, 2, 5, out center);
+        }
+
+        private static bool TryNeckTarget(Vector3[] points, bool[] usable, out Vector3 direction)
+        {
+            direction = default;
+            return TryMid(points, usable, 11, 12, out var shoulders) &&
+                   TryHeadCenter(points, usable, out var head) &&
+                   TryDirection(shoulders, head, out direction);
+        }
+
+        private static bool TryRestCharacterFrame(PoseRest rest, out Quaternion frame)
+        {
+            frame = Quaternion.identity;
+            if (!rest.TryGetBone(Bone.LeftUpperLeg, out var leftLeg) ||
+                !rest.TryGetBone(Bone.RightUpperLeg, out var rightLeg) ||
+                !rest.TryGetWorld(leftLeg, out var leftPos, out _) ||
+                !rest.TryGetWorld(rightLeg, out var rightPos, out _) ||
+                !TryRestTorsoUp(rest, out var restUp))
+                return false;
+            return TryFrame(rightPos - leftPos, restUp, out frame);
         }
 
         private static bool TryRestTorsoUp(PoseRest rest, out Vector3 up)
@@ -184,22 +249,85 @@ namespace PhotoToPose.Editor
             Dictionary<Transform, Quaternion> locals, out Vector3 direction)
         {
             direction = default;
-            Transform child;
-            Vector3 from;
-            if (id == Bone.Head)
-            {
-                if (!TryCurrentWorld(bone, rest, locals, out var headPos, out _) ||
-                    !TryMappedParent(bone, rest, locals, out from))
-                    return false;
-                direction = headPos - from;
-                return TryNormalize(ref direction);
-            }
-            if (!TryMappedChild(id, rest, out child) ||
-                !TryCurrentWorld(bone, rest, locals, out from, out _) ||
+            if (id == Bone.LeftFoot || id == Bone.RightFoot)
+                return TryFootDirection(id, bone, rest, locals, out direction);
+            if (!TryMappedChild(id, rest, out var child) ||
+                !TryCurrentWorld(bone, rest, locals, out var from, out _) ||
                 !TryCurrentWorld(child, rest, locals, out var to, out _))
                 return false;
             direction = to - from;
             return TryNormalize(ref direction);
+        }
+
+        // Toes are optional. When they are unmapped, use a rest child of the foot
+        // (for example an unmapped toe bone) or the continuous rest-forward local direction.
+        private static bool TryFootDirection(Bone id, Transform bone, PoseRest rest,
+            Dictionary<Transform, Quaternion> locals, out Vector3 direction)
+        {
+            direction = default;
+            if (TryMappedChild(id, rest, out var mapped) &&
+                TryCurrentWorld(bone, rest, locals, out var from, out _) &&
+                TryCurrentWorld(mapped, rest, locals, out var mappedTo, out _))
+            {
+                direction = mappedTo - from;
+                return TryNormalize(ref direction);
+            }
+            if (TryFootTip(bone, rest, locals, out var tip) &&
+                TryCurrentWorld(bone, rest, locals, out from, out _) &&
+                TryCurrentWorld(tip, rest, locals, out var tipTo, out _))
+            {
+                direction = tipTo - from;
+                return TryNormalize(ref direction);
+            }
+            if (!TryFootRestForward(bone, rest, out var localForward) ||
+                !TryCurrentWorld(bone, rest, locals, out _, out var currentRot))
+                return false;
+            direction = currentRot * localForward;
+            return TryNormalize(ref direction);
+        }
+
+        private static bool TryFootTip(Transform foot, PoseRest rest,
+            Dictionary<Transform, Quaternion> locals, out Transform tip)
+        {
+            tip = null;
+            if (!TryRestCharacterFrame(rest, out var restFrame) ||
+                !rest.TryGetWorld(foot, out var restFoot, out _))
+                return false;
+            var restForward = restFrame * Vector3.forward;
+            float best = -2f;
+            foreach (var candidate in rest.Hierarchy)
+            {
+                if (!candidate || candidate.parent != foot) continue;
+                if (!rest.TryGetWorld(candidate, out var restTip, out _)) continue;
+                var restDir = restTip - restFoot;
+                float length = restDir.magnitude;
+                if (!TryNormalize(ref restDir) || length < MinLength) continue;
+                float score = Vector3.Dot(restDir, restForward);
+                if (score <= best) continue;
+                best = score;
+                tip = candidate;
+            }
+            return tip && TryCurrentWorld(tip, rest, locals, out _, out _);
+        }
+
+        private static bool TryFootRestForward(Transform foot, PoseRest rest, out Vector3 localForward)
+        {
+            localForward = Vector3.forward;
+            if (!TryRestCharacterFrame(rest, out var restFrame) ||
+                !rest.TryGetWorld(foot, out _, out var restRot))
+                return false;
+            var restForward = restFrame * Vector3.forward;
+            localForward = Quaternion.Inverse(restRot) * restForward;
+            return TryNormalize(ref localForward);
+        }
+
+        // Skipped bones keep the live local rotation so children convert against the actual parent.
+        private static void KeepCurrent(Transform bone, Dictionary<Transform, Quaternion> locals)
+        {
+            if (!bone) return;
+            var live = bone.localRotation;
+            if (!Normalize(ref live)) live = bone.localRotation;
+            locals[bone] = live;
         }
 
         private static bool TryLandmarkDirection(Bone id, Vector3[] points, bool[] usable, out Vector3 direction)
@@ -214,9 +342,9 @@ namespace PhotoToPose.Editor
                            TryMid(points, usable, 11, 12, out var shoulders) &&
                            TryDirection(hips, shoulders, out direction);
                 case Bone.Neck:
+                    return TryNeckTarget(points, usable, out direction);
                 case Bone.Head:
-                    return TryMid(points, usable, 11, 12, out var neck) && usable[0] &&
-                           TryDirection(neck, points[0], out direction);
+                    return false;
                 case Bone.LeftShoulder: return TryShoulder(points, usable, 11, out direction);
                 case Bone.RightShoulder: return TryShoulder(points, usable, 12, out direction);
                 case Bone.LeftUpperArm: return TryDirection(points, usable, 11, 13, out direction);
@@ -253,19 +381,6 @@ namespace PhotoToPose.Editor
             if (!Normalize(ref swing)) return false;
             world = swing * current;
             return Normalize(ref world);
-        }
-
-        private static bool TryMappedParent(Transform bone, PoseRest rest,
-            Dictionary<Transform, Quaternion> locals, out Vector3 position)
-        {
-            position = default;
-            for (var t = bone.parent; t; t = t.parent)
-            {
-                foreach (var id in Order)
-                    if (rest.TryGetBone(id, out var mapped) && mapped == t)
-                        return TryCurrentWorld(t, rest, locals, out position, out _);
-            }
-            return false;
         }
 
         private static bool TryMappedChild(Bone id, PoseRest rest, out Transform child)
