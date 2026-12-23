@@ -164,6 +164,17 @@ namespace PhotoToPose.Editor
         private static int activeRequestId;
         private static CancellationTokenSource activeRun;
 
+        // Result priority: a superseded request is STALE even when it was also cancelled.
+        // CANCELLED applies only while that request is still the active one.
+        internal static Action TestHoldAfterRun;
+        internal static Action TestHoldBeforeMainThreadPost;
+
+        internal static void ResetTestHooks()
+        {
+            TestHoldAfterRun = null;
+            TestHoldBeforeMainThreadPost = null;
+        }
+
         internal static string ResolveEstimatorScript()
         {
             var package = PackageInfo.FindForAssembly(typeof(PoseEstimator).Assembly);
@@ -221,8 +232,10 @@ namespace PhotoToPose.Editor
             TaskCompletionSource<PoseEstimateResult> completion)
         {
             PoseEstimateResult result;
+            CancellationToken token = default;
             try
             {
+                token = linked.Token;
                 if (string.IsNullOrWhiteSpace(pythonExecutable) ||
                     string.IsNullOrWhiteSpace(scriptPath) ||
                     !File.Exists(scriptPath))
@@ -241,20 +254,52 @@ namespace PhotoToPose.Editor
                         "--schema-version", "2"
                     };
                     var run = await PythonRunner.RunAsync(
-                        pythonExecutable, arguments, timeout, linked.Token).ConfigureAwait(false);
+                        pythonExecutable, arguments, timeout, token).ConfigureAwait(false);
                     result = Interpret(run, requestId);
                 }
             }
             catch (Exception)
             {
                 result = PoseEstimateResult.Fail(
-                    linked.IsCancellationRequested ? "CANCELLED" : "PROCESS_ERROR", requestId);
+                    IsCancelled(token) ? "CANCELLED" : "PROCESS_ERROR", requestId);
             }
 
-            if (!IsCurrent(requestId))
-                result = PoseEstimateResult.Fail("STALE", requestId, true);
+            try
+            {
+                Hold(TestHoldAfterRun);
+                result = FinalizeResult(requestId, result, token);
+                Hold(TestHoldBeforeMainThreadPost);
+            }
+            catch (Exception)
+            {
+                result = FinalizeResult(
+                    requestId,
+                    PoseEstimateResult.Fail("PROCESS_ERROR", requestId),
+                    token);
+            }
 
-            PythonRunner.Post(() =>
+            PythonRunner.Post(() => CompleteOnMainThread(requestId, result, token, linked, completion));
+        }
+
+        private static void CompleteOnMainThread(
+            int requestId,
+            PoseEstimateResult result,
+            CancellationToken token,
+            CancellationTokenSource linked,
+            TaskCompletionSource<PoseEstimateResult> completion)
+        {
+            try
+            {
+                completion.TrySetResult(FinalizeResult(requestId, result, token));
+            }
+            catch (Exception)
+            {
+                completion.TrySetResult(PoseEstimateResult.Fail(
+                    IsCurrent(requestId) ? "PROCESS_ERROR" : "STALE",
+                    requestId,
+                    !IsCurrent(requestId)));
+            }
+            finally
             {
                 try { linked.Dispose(); }
                 catch (Exception) { }
@@ -263,12 +308,31 @@ namespace PhotoToPose.Editor
                     if (activeRun == linked)
                         activeRun = null;
                 }
+            }
+        }
 
-                if (!IsCurrent(requestId) && !result.Discarded)
-                    completion.TrySetResult(PoseEstimateResult.Fail("STALE", requestId, true));
-                else
-                    completion.TrySetResult(result);
-            });
+        private static PoseEstimateResult FinalizeResult(
+            int requestId,
+            PoseEstimateResult result,
+            CancellationToken token)
+        {
+            if (!IsCurrent(requestId))
+                return PoseEstimateResult.Fail("STALE", requestId, true);
+            if (IsCancelled(token))
+                return PoseEstimateResult.Fail("CANCELLED", requestId);
+            return result ?? PoseEstimateResult.Fail("PROCESS_ERROR", requestId);
+        }
+
+        private static bool IsCancelled(CancellationToken token)
+        {
+            try { return token.IsCancellationRequested; }
+            catch (ObjectDisposedException) { return true; }
+        }
+
+        private static void Hold(Action hold)
+        {
+            try { hold?.Invoke(); }
+            catch (Exception) { }
         }
 
         private static bool IsCurrent(int requestId)
@@ -284,6 +348,8 @@ namespace PhotoToPose.Editor
                 return PoseEstimateResult.Fail("TIMEOUT", requestId);
             if (run.Status == PythonRunStatus.StartFailed)
                 return PoseEstimateResult.Fail("PROCESS_ERROR", requestId);
+            if (run.StdoutExceeded)
+                return PoseEstimateResult.Fail("INVALID_RESPONSE", requestId);
 
             bool parsed = TryParse(run.Stdout, out var pose, out var errorCode);
             if (!HasSchemaVersion2(run.Stdout))
