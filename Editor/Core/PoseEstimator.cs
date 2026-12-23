@@ -1,9 +1,14 @@
+using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using UnityEditor.PackageManager;
 
 [assembly: InternalsVisibleTo("PhotoToPose.Editor.Tests")]
 
@@ -151,6 +156,234 @@ namespace PhotoToPose.Editor
 
             value = (float)number;
             return number == 0 || value != 0;
+        }
+
+        internal const double DefaultTimeoutSeconds = 60;
+        private static readonly object EstimateGate = new object();
+        private static int nextRequestId;
+        private static int activeRequestId;
+        private static CancellationTokenSource activeRun;
+
+        // Result priority: a superseded request is STALE even when it was also cancelled.
+        // CANCELLED applies only while that request is still the active one.
+        internal static Action TestHoldAfterRun;
+        internal static Action TestHoldBeforeMainThreadPost;
+
+        internal static void ResetTestHooks()
+        {
+            TestHoldAfterRun = null;
+            TestHoldBeforeMainThreadPost = null;
+        }
+
+        internal static string ResolveEstimatorScript()
+        {
+            var package = PackageInfo.FindForAssembly(typeof(PoseEstimator).Assembly);
+            if (package == null || string.IsNullOrEmpty(package.resolvedPath))
+                return null;
+            return Path.Combine(package.resolvedPath, "Python~", "estimate_pose.py");
+        }
+
+        internal static void CancelEstimate()
+        {
+            CancellationTokenSource run;
+            lock (EstimateGate) run = activeRun;
+            try { run?.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        internal static Task<PoseEstimateResult> EstimateAsync(
+            string pythonExecutable,
+            string imagePath,
+            string modelPath,
+            CancellationToken cancellationToken = default,
+            double timeoutSeconds = DefaultTimeoutSeconds,
+            string scriptPath = null)
+        {
+            if (!PythonRunner.IsMainThread)
+                throw new InvalidOperationException("EstimateAsync must start on the main thread.");
+
+            int requestId;
+            CancellationTokenSource linked;
+            lock (EstimateGate)
+            {
+                try { activeRun?.Cancel(); }
+                catch (ObjectDisposedException) { }
+                requestId = ++nextRequestId;
+                activeRequestId = requestId;
+                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                activeRun = linked;
+            }
+
+            string script = scriptPath ?? ResolveEstimatorScript();
+            var completion = new TaskCompletionSource<PoseEstimateResult>();
+            _ = EstimateCore(requestId, pythonExecutable, script, imagePath, modelPath,
+                timeoutSeconds, linked, completion);
+            return completion.Task;
+        }
+
+        private static async Task EstimateCore(
+            int requestId,
+            string pythonExecutable,
+            string scriptPath,
+            string imagePath,
+            string modelPath,
+            double timeoutSeconds,
+            CancellationTokenSource linked,
+            TaskCompletionSource<PoseEstimateResult> completion)
+        {
+            PoseEstimateResult result;
+            CancellationToken token = default;
+            try
+            {
+                token = linked.Token;
+                if (string.IsNullOrWhiteSpace(pythonExecutable) ||
+                    string.IsNullOrWhiteSpace(scriptPath) ||
+                    !File.Exists(scriptPath))
+                {
+                    result = PoseEstimateResult.Fail("PROCESS_ERROR", requestId);
+                }
+                else
+                {
+                    var timeout = TimeSpan.FromSeconds(
+                        timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds);
+                    var arguments = new List<string>
+                    {
+                        scriptPath,
+                        "--image", imagePath ?? "",
+                        "--model", modelPath ?? "",
+                        "--schema-version", "2"
+                    };
+                    var run = await PythonRunner.RunAsync(
+                        pythonExecutable, arguments, timeout, token).ConfigureAwait(false);
+                    result = Interpret(run, requestId);
+                }
+            }
+            catch (Exception)
+            {
+                result = PoseEstimateResult.Fail(
+                    IsCancelled(token) ? "CANCELLED" : "PROCESS_ERROR", requestId);
+            }
+
+            try
+            {
+                Hold(TestHoldAfterRun);
+                result = FinalizeResult(requestId, result, token);
+                Hold(TestHoldBeforeMainThreadPost);
+            }
+            catch (Exception)
+            {
+                result = FinalizeResult(
+                    requestId,
+                    PoseEstimateResult.Fail("PROCESS_ERROR", requestId),
+                    token);
+            }
+
+            PythonRunner.Post(() => CompleteOnMainThread(requestId, result, token, linked, completion));
+        }
+
+        private static void CompleteOnMainThread(
+            int requestId,
+            PoseEstimateResult result,
+            CancellationToken token,
+            CancellationTokenSource linked,
+            TaskCompletionSource<PoseEstimateResult> completion)
+        {
+            try
+            {
+                completion.TrySetResult(FinalizeResult(requestId, result, token));
+            }
+            catch (Exception)
+            {
+                completion.TrySetResult(PoseEstimateResult.Fail(
+                    IsCurrent(requestId) ? "PROCESS_ERROR" : "STALE",
+                    requestId,
+                    !IsCurrent(requestId)));
+            }
+            finally
+            {
+                try { linked.Dispose(); }
+                catch (Exception) { }
+                lock (EstimateGate)
+                {
+                    if (activeRun == linked)
+                        activeRun = null;
+                }
+            }
+        }
+
+        private static PoseEstimateResult FinalizeResult(
+            int requestId,
+            PoseEstimateResult result,
+            CancellationToken token)
+        {
+            if (!IsCurrent(requestId))
+                return PoseEstimateResult.Fail("STALE", requestId, true);
+            if (IsCancelled(token))
+                return PoseEstimateResult.Fail("CANCELLED", requestId);
+            return result ?? PoseEstimateResult.Fail("PROCESS_ERROR", requestId);
+        }
+
+        private static bool IsCancelled(CancellationToken token)
+        {
+            try { return token.IsCancellationRequested; }
+            catch (ObjectDisposedException) { return true; }
+        }
+
+        private static void Hold(Action hold)
+        {
+            try { hold?.Invoke(); }
+            catch (Exception) { }
+        }
+
+        private static bool IsCurrent(int requestId)
+        {
+            lock (EstimateGate) return activeRequestId == requestId;
+        }
+
+        private static PoseEstimateResult Interpret(PythonRunResult run, int requestId)
+        {
+            if (run.Status == PythonRunStatus.Cancelled)
+                return PoseEstimateResult.Fail("CANCELLED", requestId);
+            if (run.Status == PythonRunStatus.TimedOut)
+                return PoseEstimateResult.Fail("TIMEOUT", requestId);
+            if (run.Status == PythonRunStatus.StartFailed)
+                return PoseEstimateResult.Fail("PROCESS_ERROR", requestId);
+            if (run.StdoutExceeded)
+                return PoseEstimateResult.Fail("INVALID_RESPONSE", requestId);
+
+            bool parsed = TryParse(run.Stdout, out var pose, out var errorCode);
+            if (!HasSchemaVersion2(run.Stdout))
+                return PoseEstimateResult.Fail("INVALID_RESPONSE", requestId);
+
+            if (parsed)
+            {
+                if (run.ExitCode == 0 && pose.SchemaVersion == 2 && pose.HasImageLandmarks)
+                    return PoseEstimateResult.Ok(pose, requestId);
+                return PoseEstimateResult.Fail("INVALID_RESPONSE", requestId);
+            }
+
+            if (run.ExitCode != 0 &&
+                (errorCode == "NO_PERSON" || errorCode == "INVALID_IMAGE" || errorCode == "MODEL_ERROR"))
+                return PoseEstimateResult.Fail(errorCode, requestId);
+
+            return PoseEstimateResult.Fail("INVALID_RESPONSE", requestId);
+        }
+
+        private static bool HasSchemaVersion2(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json) || !Tokens.IsMatch(json))
+                return false;
+            try
+            {
+                using var reader = new JsonTextReader(new StringReader(json)) { MaxDepth = 3 };
+                var root = JObject.Load(reader);
+                var token = root["schemaVersion"];
+                return token?.Type == JTokenType.Integer && (double)token == 2;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
         }
     }
 }
