@@ -55,7 +55,7 @@ if (solution.TryGetLocalRotation(HumanBodyBones.LeftUpperArm, out var rotation))
 }
 ```
 
-`TrySolve` は一部のボーンをスキップしても、1本以上解けていれば true を返す。スキップした ID は `PoseSolution.WasSkipped` で確認できる。マップや Avatar が基準取得時と違う場合は false。
+`TrySolve` は一部のボーンをスキップしても、1本以上解けていれば true を返す。スキップした ID は `PoseSolution.WasSkipped` で確認でき、理由は `TryGetSkipReason` で任意ボーン欠損、低信頼度、方向不正、計算失敗、手指未対応を区別できる。マップや Avatar が基準取得時と違う場合は false。
 
 ## 検証範囲
 

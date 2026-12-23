@@ -10,3 +10,4 @@
 - Used live skipped-parent and unmapped-intermediate rotations when converting child locals, and replaced six-axis Foot fallback with a continuous rest-forward direction.
 - Added PythonRunner and PoseEstimator process execution for schema v2 inference without blocking the Editor.
 - Bounded PythonRunner output, closed process start and shutdown races, and discarded cancelled results before main-thread delivery.
+- Connected Estimate, Apply, Reset and Cancel in the Photo to Pose window, including overlay preview, Undo and per-avatar baselines.

@@ -44,4 +44,4 @@ if (!BoneMapper.TryMap(animator, out var map, out _) ||
 PoseApplier.TryReset(animator);
 ```
 
-通常 UI の Apply / Reset ボタン接続は #14 の担当。
+通常 UI では、推論成功だけではアバターを変えず、Apply を押したときに `BoneMapper`、基準姿勢、`PoseRetargeter`、`PoseApplier` を順に呼ぶ。2回目以降の Apply は、適用済みアバターの初回基準を再利用して回転の累積を防ぐ。Reset はアバターごとの初回適用直前の姿勢へ戻し、画像を変えても基準が残っていれば使える。
