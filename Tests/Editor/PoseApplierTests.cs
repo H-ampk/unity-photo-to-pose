@@ -307,6 +307,39 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void SecondApplyWithSkippedKneeKeepsFootAndSupportsUndoRedoReset()
+        {
+            var animator = Rig(true, 1f);
+            var baseline = Snapshot(animator);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            var pose = Warrior();
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var first));
+            Assert.IsTrue(PoseApplier.TryApply(animator, first));
+            var afterFirst = Snapshot(animator);
+            var keptLower = bones[Bone.LeftLowerLeg].localRotation;
+            pose[25] = new Landmark(pose[25].X, pose[25].Y, pose[25].Z, .2f, 1);
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var second));
+            Assert.IsTrue(second.WasSkipped(Bone.LeftLowerLeg));
+            Assert.IsTrue(first.TryGetLocalRotation(Bone.LeftFoot, out var firstFoot));
+            Assert.IsTrue(second.TryGetLocalRotation(Bone.LeftFoot, out var secondFoot));
+            Assert.Less(Quaternion.Angle(firstFoot, secondFoot), .05f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, second));
+            AssertRotation(bones[Bone.LeftLowerLeg], keptLower);
+            var expected = PoseRetargeter.ToUnity(pose[31]) - PoseRetargeter.ToUnity(pose[27]);
+            Assert.IsTrue(PoseRetargeter.TryNormalize(ref expected));
+            var actual = (bones[Bone.LeftToes].position - bones[Bone.LeftFoot].position).normalized;
+            Assert.Greater(Vector3.Dot(actual, expected), .95f);
+            var afterSecond = Snapshot(animator);
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(afterFirst, Snapshot(animator));
+            Undo.PerformRedo();
+            CollectionAssert.AreEqual(afterSecond, Snapshot(animator));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(baseline, Snapshot(animator));
+        }
+
+        [Test]
         public void PreservesPositionsScalesLengthsAndRoot()
         {
             var animator = Rig(false, .8f);
@@ -602,6 +635,22 @@ namespace PhotoToPose.Editor.Tests
             Set(pose, 26, -.12f, .35f, -.28f);
             Set(pose, 28, -.12f, .7f, -.08f);
             return pose;
+        }
+
+        private static Landmark[] Warrior()
+        {
+            var p = TPose();
+            Set(p, 23, .16f, 0f, 0f);
+            Set(p, 24, -.16f, 0f, 0f);
+            Set(p, 25, .34f, .36f, -.08f);
+            Set(p, 27, .50f, .72f, .02f);
+            Set(p, 29, .50f, .76f, .06f);
+            Set(p, 31, .48f, .74f, -.12f);
+            Set(p, 26, -.40f, .10f, -.14f);
+            Set(p, 28, -.38f, .50f, .06f);
+            Set(p, 30, -.38f, .54f, .10f);
+            Set(p, 32, -.42f, .48f, -.08f);
+            return p;
         }
 
         private static void Set(Landmark[] pose, int index, float x, float y, float z) =>

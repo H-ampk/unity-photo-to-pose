@@ -378,6 +378,102 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void SecondApplyWithLowConfidenceKneeKeepsFootAligned()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            var pose = Warrior();
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var first));
+            Apply(animator, first);
+            var keptUpper = bones[Bone.LeftUpperLeg].localRotation;
+            var keptLower = bones[Bone.LeftLowerLeg].localRotation;
+            pose[25] = new Landmark(pose[25].X, pose[25].Y, pose[25].Z, .2f, 1);
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var second));
+            Assert.IsTrue(second.WasSkipped(Bone.LeftUpperLeg));
+            Assert.IsTrue(second.WasSkipped(Bone.LeftLowerLeg));
+            Assert.IsFalse(second.WasSkipped(Bone.LeftFoot));
+            Assert.IsTrue(first.TryGetLocalRotation(Bone.LeftFoot, out var firstFoot));
+            Assert.IsTrue(second.TryGetLocalRotation(Bone.LeftFoot, out var secondFoot));
+            Assert.Less(Quaternion.Angle(firstFoot, secondFoot), .05f);
+            Apply(animator, second);
+            Assert.Less(Quaternion.Angle(keptUpper, bones[Bone.LeftUpperLeg].localRotation), .05f);
+            Assert.Less(Quaternion.Angle(keptLower, bones[Bone.LeftLowerLeg].localRotation), .05f);
+            AssertFootFollowsLandmark(Bone.LeftFoot, Bone.LeftToes, pose, 27, 31);
+        }
+
+        [Test]
+        public void ReapplyAfterManualParentEditUsesActualParent()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            var pose = Warrior();
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var first));
+            Apply(animator, first);
+            bones[Bone.LeftLowerLeg].localRotation =
+                Quaternion.Euler(18f, 12f, -8f) * bones[Bone.LeftLowerLeg].localRotation;
+            var edited = bones[Bone.LeftLowerLeg].localRotation;
+            pose[25] = new Landmark(pose[25].X, pose[25].Y, pose[25].Z, .2f, 1);
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var second));
+            Assert.IsTrue(second.WasSkipped(Bone.LeftLowerLeg));
+            Apply(animator, second);
+            Assert.Less(Quaternion.Angle(edited, bones[Bone.LeftLowerLeg].localRotation), .05f);
+            AssertFootFollowsLandmark(Bone.LeftFoot, Bone.LeftToes, pose, 27, 31);
+        }
+
+        [Test]
+        public void UnmappedIntermediateRotationIsUsedForChildLocal()
+        {
+            var animator = Rig(true, 1f);
+            var twist = bones[Bone.LeftUpperArm].GetChild(0);
+            Assert.AreNotEqual(bones[Bone.LeftLowerArm], twist);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            twist.localRotation = Quaternion.Euler(0f, 35f, 20f);
+            var pose = TPose();
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var solution));
+            Apply(animator, solution);
+            Assert.Less(Quaternion.Angle(Quaternion.Euler(0f, 35f, 20f), twist.localRotation), .05f);
+            AssertDirection(Bone.LeftUpperArm, Bone.LeftLowerArm, Vector3.left);
+            AssertDirection(Bone.LeftLowerArm, Bone.LeftHand, Vector3.left);
+        }
+
+        [Test]
+        public void FootWithoutToesOrChildrenAimsAlongLandmark()
+        {
+            var animator = Rig(false, 1f);
+            Assert.AreEqual(0, bones[Bone.LeftFoot].childCount);
+            Assert.AreEqual(0, bones[Bone.RightFoot].childCount);
+            var pose = TPose();
+            Apply(animator, Solve(animator, pose));
+            AssertFootFollowsLandmark(Bone.LeftFoot, Bone.LeftFoot, pose, 27, 31);
+            AssertFootFollowsLandmark(Bone.RightFoot, Bone.RightFoot, pose, 28, 32);
+            Assert.Greater(bones[Bone.LeftFoot].forward.z, .55f);
+            Assert.Greater(bones[Bone.RightFoot].forward.z, .55f);
+        }
+
+        [TestCase(30f)]
+        [TestCase(45f)]
+        public void TiltedFootAxesStillAimAlongCharacterForward(float yaw)
+        {
+            var animator = Rig(false, 1f);
+            bones[Bone.LeftFoot].localRotation = Quaternion.Euler(0f, yaw, 0f);
+            bones[Bone.RightFoot].localRotation = Quaternion.Euler(0f, -yaw, 0f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            var leftRest = bones[Bone.LeftFoot].rotation;
+            var rightRest = bones[Bone.RightFoot].rotation;
+            var pose = TPose();
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(pose), map, rest, out var solution));
+            Apply(animator, solution);
+            var leftLocal = Quaternion.Inverse(leftRest) * Vector3.forward;
+            var rightLocal = Quaternion.Inverse(rightRest) * Vector3.forward;
+            Assert.Greater(Vector3.Dot((bones[Bone.LeftFoot].rotation * leftLocal).normalized, Vector3.forward), .9f);
+            Assert.Greater(Vector3.Dot((bones[Bone.RightFoot].rotation * rightLocal).normalized, Vector3.forward), .9f);
+        }
+
+        [Test]
         public void RejectsInvalidInputs()
         {
             var animator = Rig(true, 1f);
@@ -437,6 +533,18 @@ namespace PhotoToPose.Editor.Tests
         {
             var actual = (bones[to].position - bones[from].position).normalized;
             Assert.Greater(Vector3.Dot(actual, expected), .85f, from + " " + actual);
+        }
+
+        private void AssertFootFollowsLandmark(Bone foot, Bone tip, Landmark[] pose, int ankle, int toe)
+        {
+            var expected = PoseRetargeter.ToUnity(pose[toe]) - PoseRetargeter.ToUnity(pose[ankle]);
+            Assert.IsTrue(PoseRetargeter.TryNormalize(ref expected));
+            Vector3 actual;
+            if (tip != foot && bones.TryGetValue(tip, out var tipBone) && tipBone)
+                actual = (tipBone.position - bones[foot].position).normalized;
+            else
+                actual = bones[foot].forward;
+            Assert.Greater(Vector3.Dot(actual, expected), .95f, foot + " " + actual + " vs " + expected);
         }
 
         private static void AssertFinite(PoseSolution solution)
