@@ -1,8 +1,10 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine.TestTools;
@@ -14,6 +16,7 @@ namespace PhotoToPose.Editor.Tests
         private string root;
         private string python;
         private string stub;
+        private string outputStub;
         private string image;
         private string model;
         private string slowImage;
@@ -56,6 +59,48 @@ namespace PhotoToPose.Editor.Tests
             "    sys.stdout.buffer.write(b'{\"schemaVersion\":2,\"errorCode\":\"NO_PERSON\"}\\n'); sys.exit(1)\n" +
             "success(); sys.exit(0)\n";
 
+        private const string OutputStubSource =
+            "import os, sys, threading\n" +
+            "mode = os.environ.get('PHOTO_TO_POSE_OUTPUT', 'utf8')\n" +
+            "limit_out = 1024 * 1024\n" +
+            "limit_err = 64 * 1024\n" +
+            "if mode == 'stdout_overflow':\n" +
+            "    sys.stdout.buffer.write(b'x' * (limit_out + 64))\n" +
+            "    sys.stdout.buffer.flush()\n" +
+            "    sys.exit(0)\n" +
+            "if mode == 'stderr_overflow':\n" +
+            "    sys.stderr.buffer.write(b'e' * (limit_err + 4096))\n" +
+            "    sys.stderr.buffer.flush()\n" +
+            "    sys.stdout.buffer.write(b'ok-stderr')\n" +
+            "    sys.exit(0)\n" +
+            "if mode == 'both_overflow':\n" +
+            "    def err():\n" +
+            "        sys.stderr.buffer.write(b'e' * (limit_err + 200000))\n" +
+            "        sys.stderr.buffer.flush()\n" +
+            "    worker = threading.Thread(target=err)\n" +
+            "    worker.start()\n" +
+            "    sys.stdout.buffer.write(('x' * (limit_out + 128)).encode('ascii'))\n" +
+            "    sys.stdout.buffer.flush()\n" +
+            "    worker.join()\n" +
+            "    sys.exit(0)\n" +
+            "if mode == 'utf8_boundary':\n" +
+            "    text = '\\u3042\\u3044\\u3046' * 4000\n" +
+            "    sys.stdout.buffer.write(text.encode('utf-8'))\n" +
+            "    sys.stdout.buffer.flush()\n" +
+            "    sys.stderr.buffer.write(('\\u6f22' * 3000).encode('utf-8'))\n" +
+            "    sys.stderr.buffer.flush()\n" +
+            "    sys.exit(0)\n" +
+            "if mode == 'utf8_overflow':\n" +
+            "    chunk = ('\\u3042' * 1000).encode('utf-8')\n" +
+            "    written = 0\n" +
+            "    while written <= limit_out:\n" +
+            "        sys.stdout.buffer.write(chunk)\n" +
+            "        written += len(chunk)\n" +
+            "    sys.stdout.buffer.flush()\n" +
+            "    sys.exit(0)\n" +
+            "sys.stdout.buffer.write(b'ok')\n" +
+            "sys.exit(0)\n";
+
         [SetUp]
         public void SetUp()
         {
@@ -64,24 +109,32 @@ namespace PhotoToPose.Editor.Tests
             root = Path.Combine(Path.GetTempPath(), "姿勢 runner " + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             stub = Path.Combine(root, "stub cli.py");
+            outputStub = Path.Combine(root, "output cli.py");
             image = Path.Combine(root, "画像 1.png");
             slowImage = Path.Combine(root, "slow 画像.png");
             model = Path.Combine(root, "model 1.task");
             File.WriteAllText(stub, StubSource, new UTF8Encoding(false));
+            File.WriteAllText(outputStub, OutputStubSource, new UTF8Encoding(false));
             File.WriteAllBytes(image, new byte[] { 1, 2, 3 });
             File.WriteAllBytes(slowImage, new byte[] { 1, 2, 3 });
             File.WriteAllBytes(model, new byte[] { 4, 5, 6 });
             Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB", "success");
             Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB_SLEEP", "8");
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_OUTPUT", "utf8");
+            PoseEstimator.ResetTestHooks();
+            PythonRunner.ResetLifecycle();
         }
 
         [TearDown]
         public void TearDown()
         {
+            PoseEstimator.ResetTestHooks();
+            PythonRunner.ResetLifecycle();
             PoseEstimator.CancelEstimate();
             PythonRunner.KillAll();
             Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB", null);
             Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB_SLEEP", null);
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_OUTPUT", null);
             try { if (root != null && Directory.Exists(root)) Directory.Delete(root, true); }
             catch (IOException) { }
             Assert.AreEqual(0, PythonRunner.ActiveCount);
@@ -216,6 +269,219 @@ namespace PhotoToPose.Editor.Tests
             AssertFailure(task.Result, "INVALID_RESPONSE");
         }
 
+        [Test]
+        public void SchemaV2FitsStdoutLimit()
+        {
+            Assert.Greater(PythonRunner.StdoutByteLimit, 12 * 1024);
+            Assert.AreEqual(1024 * 1024, PythonRunner.StdoutByteLimit);
+            Assert.AreEqual(64 * 1024, PythonRunner.StderrByteLimit);
+        }
+
+        [UnityTest]
+        public IEnumerator KillAllAfterStartBeforeTrackReleasesProcess()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB", "sleep");
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            PythonRunner.TestHoldAfterStart = () =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            };
+
+            var task = RunStub();
+            yield return WaitUntil(() => entered.IsSet && PythonRunner.LastProcessId != 0, 5);
+            int pid = PythonRunner.LastProcessId;
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsTrue(IsAlive(pid));
+            PythonRunner.KillAll();
+            release.Set();
+            yield return Wait(task);
+            Assert.AreNotEqual(PythonRunStatus.Completed, task.Result.Status);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsFalse(IsAlive(pid));
+        }
+
+        [UnityTest]
+        public IEnumerator ShutdownRejectsConcurrentAndLaterStarts()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB", "sleep");
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            PythonRunner.TestHoldAfterStart = () =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            };
+
+            var first = RunStub();
+            yield return WaitUntil(() => entered.IsSet && PythonRunner.LastProcessId != 0, 5);
+            int pid = PythonRunner.LastProcessId;
+            PythonRunner.Shutdown();
+            release.Set();
+            yield return Wait(first);
+            Assert.AreEqual(PythonRunStatus.StartFailed, first.Result.Status);
+            Assert.IsFalse(IsAlive(pid));
+
+            PythonRunner.TestHoldAfterStart = null;
+            int last = PythonRunner.LastProcessId;
+            var second = RunStub();
+            yield return Wait(second);
+            Assert.AreEqual(PythonRunStatus.StartFailed, second.Result.Status);
+            Assert.AreEqual(last, PythonRunner.LastProcessId);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsTrue(PythonRunner.IsShuttingDown);
+        }
+
+        [UnityTest]
+        public IEnumerator StdoutOverflowIsRejectedWithoutDeadlock()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_OUTPUT", "stdout_overflow");
+            var run = RunOutput();
+            yield return Wait(run, 20);
+            Assert.AreEqual(PythonRunStatus.Completed, run.Result.Status);
+            Assert.IsTrue(run.Result.StdoutExceeded);
+            Assert.AreEqual("", run.Result.Stdout);
+            Assert.IsFalse(IsAlive(run.Result.ProcessId));
+
+            var estimate = PoseEstimator.EstimateAsync(python, image, model, timeoutSeconds: 20, scriptPath: outputStub);
+            yield return Wait(estimate, 20);
+            AssertFailure(estimate.Result, "INVALID_RESPONSE");
+        }
+
+        [UnityTest]
+        public IEnumerator StderrOverflowStillCompletes()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_OUTPUT", "stderr_overflow");
+            var run = RunOutput();
+            yield return Wait(run, 20);
+            Assert.AreEqual(PythonRunStatus.Completed, run.Result.Status);
+            Assert.IsFalse(run.Result.StdoutExceeded);
+            Assert.AreEqual("ok-stderr", run.Result.Stdout);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsFalse(IsAlive(run.Result.ProcessId));
+        }
+
+        [UnityTest]
+        public IEnumerator ConcurrentStdoutAndStderrOverflowDoesNotDeadlock()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_OUTPUT", "both_overflow");
+            var run = RunOutput();
+            yield return Wait(run, 20);
+            Assert.AreEqual(PythonRunStatus.Completed, run.Result.Status);
+            Assert.IsTrue(run.Result.StdoutExceeded);
+            Assert.AreEqual("", run.Result.Stdout);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+            Assert.IsFalse(IsAlive(run.Result.ProcessId));
+        }
+
+        [UnityTest]
+        public IEnumerator Utf8ReadsAcrossBufferBoundaries()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_OUTPUT", "utf8_boundary");
+            var run = RunOutput();
+            yield return Wait(run, 20);
+            Assert.AreEqual(PythonRunStatus.Completed, run.Result.Status);
+            Assert.IsFalse(run.Result.StdoutExceeded);
+            Assert.AreEqual(Repeat("あいう", 4000), run.Result.Stdout);
+        }
+
+        [UnityTest]
+        public IEnumerator Utf8OverflowDoesNotKeepPartialText()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_OUTPUT", "utf8_overflow");
+            var run = RunOutput();
+            yield return Wait(run, 20);
+            Assert.IsTrue(run.Result.StdoutExceeded);
+            Assert.AreEqual("", run.Result.Stdout);
+            Assert.IsFalse(IsAlive(run.Result.ProcessId));
+        }
+
+        [UnityTest]
+        public IEnumerator CancelsImmediatelyAfterInference()
+        {
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            PoseEstimator.TestHoldAfterRun = () =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            };
+
+            var task = PoseEstimator.EstimateAsync(python, image, model, timeoutSeconds: 15, scriptPath: stub);
+            yield return WaitUntil(() => entered.IsSet, 10);
+            PoseEstimator.CancelEstimate();
+            release.Set();
+            yield return Wait(task);
+            AssertFailure(task.Result, "CANCELLED");
+            Assert.IsFalse(task.Result.Success);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+        }
+
+        [UnityTest]
+        public IEnumerator CancelsWhileWaitingForMainThreadDelivery()
+        {
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            PoseEstimator.TestHoldBeforeMainThreadPost = () =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            };
+
+            var task = PoseEstimator.EstimateAsync(python, image, model, timeoutSeconds: 15, scriptPath: stub);
+            yield return WaitUntil(() => entered.IsSet, 10);
+            Assert.IsFalse(task.IsCompleted);
+            PoseEstimator.CancelEstimate();
+            release.Set();
+            yield return Wait(task);
+            AssertFailure(task.Result, "CANCELLED");
+            Assert.IsNull(task.Result.Pose);
+        }
+
+        [UnityTest]
+        public IEnumerator ConsecutiveHoldDiscardsOlderResult()
+        {
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            PoseEstimator.TestHoldAfterRun = () =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            };
+
+            var first = PoseEstimator.EstimateAsync(python, image, model, timeoutSeconds: 15, scriptPath: stub);
+            yield return WaitUntil(() => entered.IsSet, 10);
+            PoseEstimator.ResetTestHooks();
+            var second = PoseEstimator.EstimateAsync(python, image, model, timeoutSeconds: 15, scriptPath: stub);
+            release.Set();
+            yield return Wait(first);
+            yield return Wait(second);
+            Assert.IsTrue(first.Result.Discarded);
+            Assert.AreEqual("STALE", first.Result.ErrorCode);
+            Assert.IsFalse(first.Result.Success);
+            Assert.IsTrue(second.Result.Success);
+        }
+
+        [UnityTest]
+        public IEnumerator RestartsAfterCancel()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB", "sleep");
+            var cancelled = PoseEstimator.EstimateAsync(python, image, model, timeoutSeconds: 15, scriptPath: stub);
+            yield return WaitUntil(() => PythonRunner.ActiveCount > 0 && PythonRunner.LastProcessId != 0, 5);
+            int pid = PythonRunner.LastProcessId;
+            PoseEstimator.CancelEstimate();
+            yield return Wait(cancelled);
+            AssertFailure(cancelled.Result, "CANCELLED");
+            Assert.IsFalse(IsAlive(pid));
+
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_STUB", "success");
+            var next = PoseEstimator.EstimateAsync(python, image, model, timeoutSeconds: 15, scriptPath: stub);
+            yield return Wait(next);
+            Assert.IsTrue(next.Result.Success);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+        }
+
         [UnityTest]
         public IEnumerator RealInferenceWhenEnvironmentIsConfigured()
         {
@@ -234,12 +500,39 @@ namespace PhotoToPose.Editor.Tests
             Assert.AreEqual(33, task.Result.Pose.ImageLandmarks.Count);
         }
 
+        private Task<PythonRunResult> RunStub()
+        {
+            return PythonRunner.RunAsync(
+                python,
+                new List<string> { stub, "--image", image, "--model", model, "--schema-version", "2" },
+                TimeSpan.FromSeconds(15),
+                CancellationToken.None);
+        }
+
+        private Task<PythonRunResult> RunOutput()
+        {
+            return PythonRunner.RunAsync(
+                python,
+                new List<string> { outputStub },
+                TimeSpan.FromSeconds(20),
+                CancellationToken.None);
+        }
+
         private static IEnumerator Wait(Task<PoseEstimateResult> task, double seconds = 30)
         {
             var started = DateTime.UtcNow;
             while (!task.IsCompleted && (DateTime.UtcNow - started).TotalSeconds < seconds)
                 yield return null;
             Assert.IsTrue(task.IsCompleted, "Estimate did not complete.");
+            Assert.IsFalse(task.IsFaulted, task.Exception?.GetBaseException().Message);
+        }
+
+        private static IEnumerator Wait(Task<PythonRunResult> task, double seconds = 30)
+        {
+            var started = DateTime.UtcNow;
+            while (!task.IsCompleted && (DateTime.UtcNow - started).TotalSeconds < seconds)
+                yield return null;
+            Assert.IsTrue(task.IsCompleted, "Python run did not complete.");
             Assert.IsFalse(task.IsFaulted, task.Exception?.GetBaseException().Message);
         }
 
@@ -256,6 +549,14 @@ namespace PhotoToPose.Editor.Tests
             Assert.IsFalse(result.Success);
             Assert.IsNull(result.Pose);
             Assert.AreEqual(code, result.ErrorCode);
+        }
+
+        private static string Repeat(string value, int count)
+        {
+            var builder = new StringBuilder(value.Length * count);
+            for (int i = 0; i < count; i++)
+                builder.Append(value);
+            return builder.ToString();
         }
 
         private static string FindPython()
