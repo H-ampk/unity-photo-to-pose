@@ -473,11 +473,50 @@ namespace PhotoToPose.Editor.Tests
                 window.SelectImage(image);
                 yield return Run(window.EstimateAsync());
                 var rest = animator.GetBoneTransform(Bone.LeftUpperArm).localRotation;
+                var before = OverrideKeys(instance);
                 window.Apply();
                 Assert.Greater(Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 5f);
                 Assert.IsTrue(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false));
                 window.ResetPose();
                 Assert.AreEqual(0f, Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 0.2f);
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [UnityTest]
+        public IEnumerator PrefabResetAfterWindowReopenRestoresOverrides()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", "raised");
+            var source = CreateHumanoid();
+            string path = "Assets/PoseWindowReopen-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var prefab = PrefabUtility.SaveAsPrefabAsset(source.gameObject, path);
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+                generated.Add(instance);
+                var animator = instance.GetComponent<Animator>();
+                animator.avatar = source.avatar;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+                window.SelectAnimator(animator);
+                window.SelectImage(image);
+                yield return Run(window.EstimateAsync());
+                var rest = animator.GetBoneTransform(Bone.LeftUpperArm).localRotation;
+                var before = OverrideKeys(instance);
+                window.Apply();
+                Assert.Greater(Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 5f);
+                Object.DestroyImmediate(window);
+                window = ScriptableObject.CreateInstance<PoseEditorWindow>();
+                window.CreateGUI();
+                window.TestEstimatorScript = stub;
+                window.TestTimeoutSeconds = 20;
+                Root.Q<TextField>("python").value = python;
+                Root.Q<TextField>("model").value = model;
+                window.SelectAnimator(animator);
+                Assert.IsTrue(Root.Q<Button>("reset").enabledSelf);
+                window.ResetPose();
+                Assert.AreEqual(0f, Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 0.2f);
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
             }
             finally { AssetDatabase.DeleteAsset(path); }
         }
@@ -723,6 +762,16 @@ namespace PhotoToPose.Editor.Tests
             while (!condition() && (DateTime.UtcNow - started).TotalSeconds < seconds)
                 yield return null;
             Assert.IsTrue(condition());
+        }
+
+        private static string[] OverrideKeys(GameObject instance)
+        {
+            var modifications = PrefabUtility.GetPropertyModifications(instance) ?? Array.Empty<PropertyModification>();
+            return modifications.Select(item =>
+                    (item.target ? item.target.name : "") + "|" + item.propertyPath + "|" + item.value + "|" +
+                    (item.objectReference ? item.objectReference.name : ""))
+                .OrderBy(item => item, StringComparer.Ordinal)
+                .ToArray();
         }
 
         private static string FindPython()
