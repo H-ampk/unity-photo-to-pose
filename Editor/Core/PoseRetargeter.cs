@@ -126,43 +126,66 @@ namespace PhotoToPose.Editor
             if (!root) return false;
             var ordered = new List<Transform>(positions.Keys);
             ordered.Sort((a, b) => Depth(a).CompareTo(Depth(b)));
+            var matrices = new Dictionary<Transform, Matrix4x4>();
             foreach (var t in ordered)
             {
-                Vector3 parentPos;
-                Quaternion parentRot;
-                Vector3 parentScale;
+                Matrix4x4 parentMatrix;
                 if (t.parent && positions.ContainsKey(t.parent))
                 {
-                    if (!worlds.TryGetValue(t.parent, out parentPos) ||
-                        !worldRots.TryGetValue(t.parent, out parentRot) ||
-                        !worldScales.TryGetValue(t.parent, out parentScale))
+                    if (!matrices.TryGetValue(t.parent, out parentMatrix))
                         return false;
                 }
                 else if (t.parent)
-                {
-                    parentPos = t.parent.position;
-                    parentRot = t.parent.rotation;
-                    parentScale = t.parent.lossyScale;
-                }
+                    parentMatrix = t.parent.localToWorldMatrix;
                 else
-                {
-                    parentPos = Vector3.zero;
-                    parentRot = Quaternion.identity;
-                    parentScale = Vector3.one;
-                }
+                    parentMatrix = Matrix4x4.identity;
 
-                if (!IsFinite(parentPos) || !Normalize(ref parentRot) || !IsFinite(parentScale))
+                Quaternion parentRot;
+                if (t.parent && positions.ContainsKey(t.parent))
+                {
+                    if (!worldRots.TryGetValue(t.parent, out parentRot))
+                        return false;
+                }
+                else if (t.parent)
+                    parentRot = t.parent.rotation;
+                else
+                    parentRot = Quaternion.identity;
+
+                if (!TryComposeWorld(parentMatrix, parentRot, positions[t], rotations[t], scales[t],
+                    out var world, out var worldPos, out var worldRot, out var worldScale))
                     return false;
-                var worldPos = parentPos + parentRot * Vector3.Scale(positions[t], parentScale);
-                var worldRot = parentRot * rotations[t];
-                var worldScale = Vector3.Scale(parentScale, scales[t]);
-                if (!IsFinite(worldPos) || !Normalize(ref worldRot) || !IsFinite(worldScale))
-                    return false;
+                matrices[t] = world;
                 worlds[t] = worldPos;
                 worldRots[t] = worldRot;
                 worldScales[t] = worldScale;
             }
             return worlds.ContainsKey(root);
+        }
+
+        private static bool TryComposeWorld(
+            Matrix4x4 parent,
+            Quaternion parentRotation,
+            Vector3 localPosition,
+            Quaternion localRotation,
+            Vector3 localScale,
+            out Matrix4x4 world,
+            out Vector3 position,
+            out Quaternion rotation,
+            out Vector3 scale)
+        {
+            if (!Normalize(ref parentRotation) || !Normalize(ref localRotation))
+            {
+                world = Matrix4x4.identity;
+                position = default;
+                rotation = Quaternion.identity;
+                scale = Vector3.one;
+                return false;
+            }
+            world = parent * Matrix4x4.TRS(localPosition, localRotation, localScale);
+            position = world.GetColumn(3);
+            rotation = parentRotation * localRotation;
+            scale = world.lossyScale;
+            return IsFinite(position) && Normalize(ref rotation) && IsFinite(scale);
         }
 
         private static int Depth(Transform bone)
@@ -577,24 +600,9 @@ namespace PhotoToPose.Editor
             if (chain.Count == 0 || chain[chain.Count - 1] != rest.Root) return false;
             chain.Reverse();
 
-            Vector3 scale;
             var root = rest.Root;
-            if (root.parent)
-            {
-                if (!rest.TryGetWorld(root.parent, out position, out rotation) ||
-                    !rest.TryGetWorldScale(root.parent, out scale))
-                {
-                    position = root.parent.position;
-                    rotation = root.parent.rotation;
-                    scale = root.parent.lossyScale;
-                }
-            }
-            else
-            {
-                position = Vector3.zero;
-                rotation = Quaternion.identity;
-                scale = Vector3.one;
-            }
+            var world = root.parent ? root.parent.localToWorldMatrix : Matrix4x4.identity;
+            rotation = root.parent ? root.parent.rotation : Quaternion.identity;
 
             foreach (var t in chain)
             {
@@ -611,10 +619,9 @@ namespace PhotoToPose.Editor
                     localRot = t.localRotation;
                     localScale = t.localScale;
                 }
-                position += rotation * Vector3.Scale(localPos, scale);
-                rotation *= localRot;
-                if (!IsFinite(position) || !Normalize(ref rotation)) return false;
-                scale = Vector3.Scale(scale, localScale);
+                if (!TryComposeWorld(world, rotation, localPos, localRot, localScale,
+                    out world, out position, out rotation, out _))
+                    return false;
             }
             return true;
         }

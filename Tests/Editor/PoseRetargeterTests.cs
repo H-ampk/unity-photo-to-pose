@@ -474,6 +474,31 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void NonUniformParentScaleRebuildsWorldsFromMatrices()
+        {
+            var animator = Rig(true, 1f);
+            animator.transform.localScale = new Vector3(2f, 1f, 1f);
+            bones[Bone.Hips].localRotation = Quaternion.Euler(0f, 0f, 45f);
+            AssertRebuildMatchesLiveWorlds(animator);
+        }
+
+        [Test]
+        public void NestedNonUniformScaleAndRotationRebuildsWorlds()
+        {
+            var animator = Rig(true, 1f);
+            animator.transform.localScale = new Vector3(2f, 1f, 1f);
+            bones[Bone.Hips].localScale = new Vector3(1f, 1.5f, 1f);
+            bones[Bone.Hips].localRotation = Quaternion.Euler(0f, 0f, 45f);
+            bones[Bone.Spine].localRotation = Quaternion.Euler(20f, 15f, -10f);
+            bones[Bone.Chest].localScale = new Vector3(1.25f, 1f, .8f);
+            bones[Bone.LeftUpperArm].localRotation = Quaternion.Euler(0f, 35f, 20f);
+            var twist = bones[Bone.LeftUpperArm].GetChild(0);
+            Assert.AreNotEqual(bones[Bone.LeftLowerArm], twist);
+            twist.localRotation = Quaternion.Euler(12f, -18f, 8f);
+            AssertRebuildMatchesLiveWorlds(animator);
+        }
+
+        [Test]
         public void RejectsInvalidInputs()
         {
             var animator = Rig(true, 1f);
@@ -484,6 +509,27 @@ namespace PhotoToPose.Editor.Tests
             var other = Rig(false, 1f);
             Assert.IsTrue(BoneMapper.TryMap(other, out var otherMap, out _));
             Assert.IsFalse(PoseRetargeter.TrySolve(Data(TPose()), otherMap, rest, out _));
+        }
+
+        private void AssertRebuildMatchesLiveWorlds(Animator animator)
+        {
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var live));
+            var restLocals = animator.GetComponentsInChildren<Transform>(true)
+                .ToDictionary(t => t, t => t.localRotation);
+            var before = Snapshot(animator);
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, restLocals, out var rebuilt));
+            CollectionAssert.AreEqual(before, Snapshot(animator));
+            foreach (var bone in animator.GetComponentsInChildren<Transform>(true))
+            {
+                Assert.IsTrue(live.TryGetWorld(bone, out var livePos, out var liveRot), bone.name);
+                Assert.IsTrue(rebuilt.TryGetWorld(bone, out var rebuiltPos, out var rebuiltRot), bone.name);
+                Assert.Less(Vector3.Distance(livePos, bone.position), 1e-4f, bone.name);
+                Assert.Less(Vector3.Distance(rebuiltPos, bone.position), 1e-4f, bone.name + " rebuilt");
+                Assert.Less(Quaternion.Angle(liveRot, bone.rotation), .05f, bone.name);
+                Assert.Less(Quaternion.Angle(rebuiltRot, bone.rotation), .05f, bone.name + " rebuilt");
+                Assert.Less(Vector3.Distance(livePos, rebuiltPos), 1e-4f, bone.name + " match");
+            }
         }
 
         private PoseSolution Solve(Animator animator, Landmark[] pose)
