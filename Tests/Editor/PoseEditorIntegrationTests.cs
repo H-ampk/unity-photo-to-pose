@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -63,6 +64,9 @@ namespace PhotoToPose.Editor.Tests
             "        for i in (11,12,23,24):\n" +
             "            world[i]['visibility'] = 0.1\n" +
             "            world[i]['presence'] = 0.1\n" +
+            "    if mode == 'partial':\n" +
+            "        world[13]['visibility'] = 0.1\n" +
+            "        world[13]['presence'] = 0.1\n" +
             "    return {'schemaVersion':2,'worldLandmarks':world,'imageLandmarks':image_pts}\n" +
             "if version != '2' or not image or not model or not os.path.isfile(image) or not os.path.isfile(model):\n" +
             "    sys.stdout.buffer.write(b'{\"schemaVersion\":2,\"errorCode\":\"INVALID_IMAGE\"}\\n'); sys.exit(1)\n" +
@@ -120,6 +124,7 @@ namespace PhotoToPose.Editor.Tests
             Undo.ClearAll();
             Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", null);
             Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW_SLEEP", null);
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_CHECK", null);
             EditorPrefs.DeleteKey(Pref + "python");
             EditorPrefs.DeleteKey(Pref + "model");
             if (window) Object.DestroyImmediate(window);
@@ -247,6 +252,7 @@ namespace PhotoToPose.Editor.Tests
             window.SelectAnimator(second);
             yield return Run(pending);
             Assert.IsNull(window.CurrentPose);
+            StringAssert.Contains("discarded", Root.Q<Label>("estimate-error").text);
             Assert.AreEqual(0f, Quaternion.Angle(before, second.GetBoneTransform(Bone.LeftUpperArm).localRotation), 0.01f);
         }
 
@@ -308,6 +314,217 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [UnityTest]
+        public IEnumerator CancelThenImmediatelyReestimates()
+        {
+            window.SelectImage(slowImage);
+            var first = window.EstimateAsync();
+            yield return WaitUntil(() => window.IsEstimating, 5);
+            window.Cancel();
+            window.SelectImage(image);
+            var second = window.EstimateAsync();
+            yield return Run(first);
+            yield return Run(second);
+            Assert.IsNotNull(window.CurrentPose);
+            Assert.IsFalse(window.IsEstimating);
+            Assert.AreEqual(0, PythonRunner.ActiveCount);
+        }
+
+        [UnityTest]
+        public IEnumerator ImageChangeClearsEstimatedEnvironment()
+        {
+            window.SelectImage(image);
+            yield return Run(window.EstimateAsync());
+            StringAssert.Contains("Pose estimated", Root.Q<Label>("environment").text);
+            window.SelectImage(Photo("other.png"));
+            Assert.IsNull(window.CurrentPose);
+            Assert.IsFalse(Overlay.HasData);
+            StringAssert.DoesNotContain("Pose estimated", Root.Q<Label>("environment").text);
+            Assert.IsFalse(Root.Q<Button>("apply").enabledSelf);
+            window.SelectImage(null);
+            StringAssert.DoesNotContain("Pose estimated", Root.Q<Label>("environment").text);
+            window.SelectImage(Path.Combine(folder, "missing.png"));
+            StringAssert.DoesNotContain("Pose estimated", Root.Q<Label>("environment").text);
+            Assert.IsFalse(Root.Q<Button>("estimate").enabledSelf);
+        }
+
+        [UnityTest]
+        public IEnumerator ReopenWindowAndReapplyKeepsRest()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", "raised");
+            var animator = CreateHumanoid();
+            window.SelectAnimator(animator);
+            window.SelectImage(image);
+            yield return Run(window.EstimateAsync());
+            window.Apply();
+            var posed = animator.GetBoneTransform(Bone.LeftUpperArm).localRotation;
+            Object.DestroyImmediate(window);
+            window = ScriptableObject.CreateInstance<PoseEditorWindow>();
+            window.CreateGUI();
+            window.TestEstimatorScript = stub;
+            window.TestTimeoutSeconds = 20;
+            Root.Q<TextField>("python").value = python;
+            Root.Q<TextField>("model").value = model;
+            window.SelectAnimator(animator);
+            window.SelectImage(image);
+            yield return Run(window.EstimateAsync());
+            window.Apply();
+            Assert.AreEqual(0f, Quaternion.Angle(posed, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 0.2f);
+            Assert.IsTrue(Root.Q<Button>("reset").enabledSelf);
+        }
+
+        [UnityTest]
+        public IEnumerator TwoHumanoidsKeepSeparateApplyAndReset()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", "raised");
+            var first = CreateHumanoid("First");
+            var firstArm = first.GetBoneTransform(Bone.LeftUpperArm);
+            var firstRest = firstArm.localRotation;
+            var secondGo = new GameObject("Second");
+            generated.Add(secondGo);
+            var secondAvatar = PoseEditorWindowTests.BuildHumanoid(secondGo);
+            generated.Add(secondAvatar);
+            var second = secondGo.AddComponent<Animator>();
+            second.avatar = secondAvatar;
+            var secondArm = second.GetBoneTransform(Bone.LeftUpperArm);
+            var secondRest = secondArm.localRotation;
+            window.SelectImage(image);
+            yield return Run(window.EstimateAsync());
+            window.SelectAnimator(first);
+            window.Apply();
+            Assert.Greater(Quaternion.Angle(firstRest, firstArm.localRotation), 5f);
+            Assert.AreEqual(0f, Quaternion.Angle(secondRest, secondArm.localRotation), 0.01f);
+            window.SelectAnimator(second);
+            Assert.IsNotNull(window.CurrentPose);
+            window.Apply();
+            Assert.Greater(Quaternion.Angle(secondRest, secondArm.localRotation), 5f);
+            window.ResetPose();
+            Assert.AreEqual(0f, Quaternion.Angle(secondRest, secondArm.localRotation), 0.2f);
+            Assert.Greater(Quaternion.Angle(firstRest, firstArm.localRotation), 5f);
+            window.SelectAnimator(first);
+            window.ResetPose();
+            Assert.AreEqual(0f, Quaternion.Angle(firstRest, firstArm.localRotation), 0.2f);
+        }
+
+        [UnityTest]
+        public IEnumerator UndoRedoClearsApplyStatusAndUpdatesReset()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", "raised");
+            var animator = CreateHumanoid();
+            window.SelectAnimator(animator);
+            window.SelectImage(image);
+            yield return Run(window.EstimateAsync());
+            window.Apply();
+            StringAssert.Contains("Pose applied", Root.Q<Label>("apply-status").text);
+            Undo.PerformUndo();
+            Assert.AreEqual(DisplayStyle.None, Root.Q("apply-status").style.display.value);
+            Assert.IsFalse(Root.Q<Button>("reset").enabledSelf);
+            Undo.PerformRedo();
+            Assert.IsTrue(Root.Q<Button>("reset").enabledSelf);
+        }
+
+        [UnityTest]
+        public IEnumerator PartialLowConfidenceWarnsAndSkips()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", "partial");
+            var animator = CreateHumanoid();
+            window.SelectAnimator(animator);
+            window.SelectImage(image);
+            yield return Run(window.EstimateAsync());
+            Assert.IsNotNull(window.CurrentPose);
+            StringAssert.Contains("left arm", Root.Q<Label>("environment").text);
+            StringAssert.Contains("left arm", Root.Q<Label>("apply-status").text);
+            var rest = animator.GetBoneTransform(Bone.LeftUpperArm).localRotation;
+            window.Apply();
+            StringAssert.Contains("LeftUpperArm", Root.Q<Label>("apply-status").text);
+            StringAssert.Contains("low confidence", Root.Q<Label>("apply-status").text);
+            Assert.AreEqual(0f, Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 0.2f);
+        }
+
+        [UnityTest]
+        public IEnumerator OptionalBonesHumanoidAppliesAndResets()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", "raised");
+            var animator = CreateOptionalHumanoid();
+            window.SelectAnimator(animator);
+            window.SelectImage(image);
+            yield return Run(window.EstimateAsync());
+            var rest = animator.GetBoneTransform(Bone.LeftUpperArm).localRotation;
+            window.Apply();
+            Assert.Greater(Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 5f);
+            window.ResetPose();
+            Assert.AreEqual(0f, Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 0.2f);
+        }
+
+        [UnityTest]
+        public IEnumerator PrefabInstanceApplyAndResetRecordsOverrides()
+        {
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_WINDOW", "raised");
+            var source = CreateHumanoid();
+            string path = "Assets/PoseWindow-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var prefab = PrefabUtility.SaveAsPrefabAsset(source.gameObject, path);
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+                generated.Add(instance);
+                var animator = instance.GetComponent<Animator>();
+                animator.avatar = source.avatar;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+                window.SelectAnimator(animator);
+                window.SelectImage(image);
+                yield return Run(window.EstimateAsync());
+                var rest = animator.GetBoneTransform(Bone.LeftUpperArm).localRotation;
+                window.Apply();
+                Assert.Greater(Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 5f);
+                Assert.IsTrue(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false));
+                window.ResetPose();
+                Assert.AreEqual(0f, Quaternion.Angle(rest, animator.GetBoneTransform(Bone.LeftUpperArm).localRotation), 0.2f);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [UnityTest]
+        public IEnumerator EnvironmentCheckCanBeCancelled()
+        {
+            string check = Path.Combine(folder, "check stub.py");
+            File.WriteAllText(check,
+                "import os, sys, time\n" +
+                "if os.environ.get('PHOTO_TO_POSE_CHECK') == 'sleep':\n" +
+                "    time.sleep(6)\n" +
+                "sys.stdout.write('ok')\n");
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_CHECK", "sleep");
+            window.TestCheckArguments = new[] { check };
+            var pending = window.CheckEnvironmentAsync();
+            yield return WaitUntil(() => window.IsChecking && PythonRunner.ActiveCount > 0, 8);
+            Assert.IsTrue(Root.Q<Button>("cancel").enabledSelf);
+            int pid = PythonRunner.LastProcessId;
+            window.Cancel();
+            yield return Run(pending);
+            yield return WaitUntil(() => PythonRunner.ActiveCount == 0, 8);
+            Assert.IsFalse(window.IsChecking);
+            Assert.IsFalse(IsAlive(pid));
+            Environment.SetEnvironmentVariable("PHOTO_TO_POSE_CHECK", null);
+        }
+
+        [UnityTest]
+        public IEnumerator ClosingWindowStopsEnvironmentCheck()
+        {
+            string check = Path.Combine(folder, "check stub.py");
+            File.WriteAllText(check,
+                "import os, sys, time\n" +
+                "time.sleep(6)\n" +
+                "sys.stdout.write('ok')\n");
+            window.TestCheckArguments = new[] { check };
+            var pending = window.CheckEnvironmentAsync();
+            yield return WaitUntil(() => window.IsChecking && PythonRunner.ActiveCount > 0, 8);
+            int pid = PythonRunner.LastProcessId;
+            Object.DestroyImmediate(window);
+            window = null;
+            yield return Run(pending);
+            yield return WaitUntil(() => PythonRunner.ActiveCount == 0, 8);
+            Assert.IsFalse(IsAlive(pid));
+        }
+
+        [UnityTest]
         public IEnumerator ClosingWindowStopsEstimatorProcess()
         {
             window.SelectImage(slowImage);
@@ -356,6 +573,55 @@ namespace PhotoToPose.Editor.Tests
             if (humanoid) Object.DestroyImmediate(humanoid);
             avatar = new GameObject(name);
             humanoid = PoseEditorWindowTests.BuildHumanoid(avatar);
+            var animator = avatar.AddComponent<Animator>();
+            animator.avatar = humanoid;
+            return animator;
+        }
+
+        private Animator CreateOptionalHumanoid()
+        {
+            if (avatar) Object.DestroyImmediate(avatar);
+            if (humanoid) Object.DestroyImmediate(humanoid);
+            avatar = new GameObject("Optional");
+            var human = new List<HumanBone>();
+            var skeleton = new List<SkeletonBone>();
+            Transform Add(string name, string parent, float x, float y, float z = 0)
+            {
+                var bone = parent == null ? avatar.transform : new GameObject(name).transform;
+                if (parent != null)
+                {
+                    bone.SetParent(avatar.GetComponentsInChildren<Transform>()
+                        .First(t => t.name == parent), false);
+                    human.Add(new HumanBone { boneName = name, humanName = name,
+                        limit = new HumanLimit { useDefaultValues = true } });
+                }
+                bone.localPosition = new Vector3(x, y, z);
+                skeleton.Add(new SkeletonBone { name = name, position = bone.localPosition,
+                    rotation = Quaternion.identity, scale = Vector3.one });
+                return bone;
+            }
+
+            Add("Optional", null, 0, 0);
+            Add("Hips", "Optional", 0, 1);
+            Add("Spine", "Hips", 0, .2f);
+            Add("Chest", "Spine", 0, .15f);
+            Add("UpperChest", "Chest", 0, .1f);
+            Add("Neck", "UpperChest", 0, .12f);
+            Add("Head", "Neck", 0, .15f);
+            foreach (var side in new[] { "Left", "Right" })
+            {
+                int sign = side == "Left" ? -1 : 1;
+                Add(side + "UpperLeg", "Hips", sign * .1f, 0);
+                Add(side + "LowerLeg", side + "UpperLeg", 0, -.45f);
+                Add(side + "Foot", side + "LowerLeg", 0, -.45f);
+                Add(side + "Toes", side + "Foot", 0, -.05f, .15f);
+                Add(side + "Shoulder", "UpperChest", sign * .08f, .05f);
+                Add(side + "UpperArm", side + "Shoulder", sign * .12f, 0);
+                Add(side + "LowerArm", side + "UpperArm", sign * .3f, 0);
+                Add(side + "Hand", side + "LowerArm", sign * .25f, 0);
+            }
+            humanoid = AvatarBuilder.BuildHumanAvatar(avatar, new HumanDescription
+                { human = human.ToArray(), skeleton = skeleton.ToArray() });
             var animator = avatar.AddComponent<Animator>();
             animator.avatar = humanoid;
             return animator;

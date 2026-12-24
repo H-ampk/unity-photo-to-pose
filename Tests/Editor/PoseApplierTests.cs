@@ -473,6 +473,83 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void CaptureReferenceRestDoesNotWriteTransforms()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var original));
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            var posed = Snapshot(animator);
+            var rotations = Rotations(animator);
+            Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out var rebuilt));
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+            foreach (var pair in rotations)
+                AssertRotation(pair.Key, pair.Value);
+            foreach (var id in bones.Keys)
+            {
+                Assert.IsTrue(original.TryGetBone(id, out var bone));
+                Assert.IsTrue(original.TryGetLocal(bone, out _, out var restLocal, out _));
+                Assert.IsTrue(rebuilt.TryGetLocal(bone, out _, out var rebuiltLocal, out _));
+                Assert.Less(Quaternion.Angle(restLocal, rebuiltLocal), .05f, bone.name);
+            }
+        }
+
+        [Test]
+        public void CaptureReferenceRestKeepsScenePrefabAndUndoClean()
+        {
+            var original = Rig(true, 1f);
+            var avatar = original.avatar;
+            original.avatar = null;
+            string path = "Assets/PoseRest-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var prefab = PrefabUtility.SaveAsPrefabAsset(original.gameObject, path);
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+                generated.Add(instance);
+                var animator = instance.GetComponent<Animator>();
+                animator.avatar = avatar;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+                Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var modifications = PrefabUtility.GetPropertyModifications(instance);
+                bool dirty = animator.gameObject.scene.isDirty;
+                int group = Undo.GetCurrentGroup();
+                Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out _));
+                CollectionAssert.AreEqual(posed, Snapshot(animator));
+                Assert.AreEqual(dirty, animator.gameObject.scene.isDirty);
+                Assert.AreEqual(group, Undo.GetCurrentGroup());
+                CollectionAssert.AreEqual(
+                    ModificationKeys(modifications),
+                    ModificationKeys(PrefabUtility.GetPropertyModifications(instance)));
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void ReapplyAfterCacheLossDoesNotAccumulateRotation()
+        {
+            var animator = Rig(true, 1.1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rest, out var first));
+            Assert.IsTrue(PoseApplier.TryApply(animator, first));
+            var posed = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out var rebuilt));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rebuilt, out var second));
+            Assert.IsTrue(PoseApplier.TryApply(animator, second));
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+        }
+
+        [Test]
+        public void CaptureReferenceRestFailsWhenBaselineBoneIsMissing()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Object.DestroyImmediate(bones[Bone.LeftHand].gameObject);
+            Assert.IsFalse(PoseApplier.TryCaptureReferenceRest(animator, out _));
+        }
+
+        [Test]
         public void RejectsPreviewScene()
         {
             var preview = EditorSceneManager.NewPreviewScene();
@@ -518,6 +595,13 @@ namespace PhotoToPose.Editor.Tests
 
         private static void AssertRotation(Transform bone, Quaternion expected) =>
             Assert.Less(Quaternion.Angle(bone.localRotation, expected), .05f, bone.name);
+
+        private static string[] ModificationKeys(PropertyModification[] modifications)
+        {
+            if (modifications == null) return Array.Empty<string>();
+            return modifications.Select(item =>
+                (item.target ? item.target.name : "") + item.propertyPath + item.value).ToArray();
+        }
 
         private string[] Snapshot(Animator animator) =>
             animator.GetComponentsInChildren<Transform>(true)
