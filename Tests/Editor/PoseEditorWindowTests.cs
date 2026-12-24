@@ -419,5 +419,84 @@ namespace PhotoToPose.Editor.Tests
             error = (string)args[0];
             return ok;
         }
+
+        [Test]
+        public void DomainReloadEquivalentClearsTransientBusyState()
+        {
+            PrepareRuntimeFiles();
+            window.SelectImage(Photo());
+            SetWindowField("checking", true);
+            SetWindowField("estimating", true);
+            InvokeWindow("OnDisable");
+            SetWindowField("checking", true);
+            SetWindowField("estimating", true);
+            InvokeWindow("OnEnable");
+            window.CreateGUI();
+            PrepareRuntimeFiles();
+            window.SelectImage(Photo());
+            Assert.IsFalse(window.IsChecking);
+            Assert.IsFalse(window.IsEstimating);
+            Assert.IsNull(GetWindowField("checkRun"));
+            Assert.IsTrue(Root.Q<Button>("check").enabledSelf);
+            Assert.IsTrue(Root.Q<Button>("estimate").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("cancel").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("apply").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("reset").enabledSelf);
+        }
+
+        [Test]
+        public void ReenableRestoresEstimateApplyResetAndCheck()
+        {
+            go = new GameObject("Root");
+            var avatar = BuildHumanoid(go);
+            try
+            {
+                var animator = go.AddComponent<Animator>();
+                animator.avatar = avatar;
+                PrepareRuntimeFiles();
+                window.SelectAnimator(animator);
+                window.SelectImage(Photo());
+                InvokeWindow("OnDisable");
+                SetWindowField("checking", true);
+                InvokeWindow("OnEnable");
+                window.CreateGUI();
+                PrepareRuntimeFiles();
+                window.SelectAnimator(animator);
+                window.SelectImage(Photo());
+                Assert.IsFalse(window.IsChecking);
+                Assert.IsTrue(Root.Q<Button>("browse").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("clear").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("folder").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("check").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("estimate").enabledSelf);
+                Assert.IsFalse(Root.Q<Button>("cancel").enabledSelf);
+                Assert.IsFalse(Root.Q<Button>("apply").enabledSelf);
+            }
+            finally { Object.DestroyImmediate(avatar); }
+        }
+
+        private void SetWindowField(string name, object value)
+        {
+            var field = typeof(PoseEditorWindow).GetField(name,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, name);
+            field.SetValue(window, value);
+        }
+
+        private object GetWindowField(string name)
+        {
+            var field = typeof(PoseEditorWindow).GetField(name,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, name);
+            return field.GetValue(window);
+        }
+
+        private void InvokeWindow(string name)
+        {
+            var method = typeof(PoseEditorWindow).GetMethod(name,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(method, name);
+            method.Invoke(window, null);
+        }
     }
 }

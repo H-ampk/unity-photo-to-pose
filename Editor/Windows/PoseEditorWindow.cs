@@ -28,12 +28,12 @@ namespace PhotoToPose.Editor
         private Toggle showSkeleton;
         private ObjectField field;
         private VisualElement Root => rootVisualElement;
-        private int estimateGeneration;
-        private int checkGeneration;
-        private bool estimating;
-        private bool checking;
-        private bool applied;
-        private CancellationTokenSource checkRun;
+        [NonSerialized] private int estimateGeneration;
+        [NonSerialized] private int checkGeneration;
+        [NonSerialized] private bool estimating;
+        [NonSerialized] private bool checking;
+        [NonSerialized] private bool applied;
+        [NonSerialized] private CancellationTokenSource checkRun;
         internal string ImagePath { get; private set; }
         internal string TestEstimatorScript { get; set; }
         internal IReadOnlyList<string> TestCheckArguments { get; set; }
@@ -54,12 +54,14 @@ namespace PhotoToPose.Editor
         {
             titleContent = new GUIContent("Photo to Pose");
             minSize = new Vector2(300, 250);
+            ResetTransientState();
             Undo.undoRedoPerformed += OnUndoRedo;
         }
 
         public void CreateGUI()
         {
             InvalidateWork();
+            ResetTransientState();
             ReleaseImage();
             pose = null;
             applied = false;
@@ -275,7 +277,7 @@ namespace PhotoToPose.Editor
         private void OnDisable()
         {
             InvalidateWork();
-            DisposeCheckRun();
+            ResetTransientState();
             Undo.undoRedoPerformed -= OnUndoRedo;
             ReleaseImage();
             target = null;
@@ -591,38 +593,44 @@ namespace PhotoToPose.Editor
             PythonRunResult run;
             try
             {
-                run = await PythonRunner.RunAsync(
-                    python,
-                    arguments,
-                    TimeSpan.FromSeconds(timeout),
-                    cts.Token);
-            }
-            catch (Exception)
-            {
-                run = new PythonRunResult(PythonRunStatus.StartFailed, -1, "", 0);
-            }
+                try
+                {
+                    run = await PythonRunner.RunAsync(
+                        python,
+                        arguments,
+                        TimeSpan.FromSeconds(timeout),
+                        cts.Token);
+                }
+                catch (Exception)
+                {
+                    run = new PythonRunResult(PythonRunStatus.StartFailed, -1, "", 0);
+                }
 
-            if (!PythonRunner.IsMainThread)
-            {
-                var resume = new TaskCompletionSource<bool>();
-                PythonRunner.Post(() => resume.TrySetResult(true));
-                await resume.Task;
+                if (!PythonRunner.IsMainThread)
+                {
+                    var resume = new TaskCompletionSource<bool>();
+                    PythonRunner.Post(() => resume.TrySetResult(true));
+                    await resume.Task;
+                }
             }
-
-            if (checkRun == cts)
+            finally
             {
-                checkRun = null;
+                if (checkRun == cts)
+                {
+                    checkRun = null;
+                    checking = false;
+                }
                 try { cts.Dispose(); }
                 catch (Exception) { }
             }
 
-            checking = false;
             if (!this) return;
             if (generation != checkGeneration)
             {
                 RefreshControls();
                 return;
             }
+            checking = false;
 
             ShowProgress(null);
             if (run.Status == PythonRunStatus.Cancelled)
@@ -699,6 +707,13 @@ namespace PhotoToPose.Editor
             CancelCheckRun();
             PoseEstimator.InvalidateEstimate();
             if (Root != null && Root.Q("progress") != null) ShowProgress(null);
+        }
+
+        private void ResetTransientState()
+        {
+            estimating = false;
+            checking = false;
+            DisposeCheckRun();
         }
 
         private void CancelCheckRun()

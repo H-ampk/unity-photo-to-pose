@@ -29,7 +29,7 @@ Apply 前の Reset、Reset の連続実行は何も変更しない。Apply を U
 
 ## ドメインリロード
 
-適用済みのボーン回転はシーン上に残る。ウィンドウを閉じても姿勢は維持する。Reset 基準は `SessionState` に `GlobalObjectId` で残し、同じ Editor セッションのドメインリロード後も Reset できるようにする。Unity がドメインリロードで Undo 履歴を消すため、リロード前の Apply / Reset を Undo で戻すことはできない。Editor を終了すると SessionState も消える。アバターやボーンが破棄されていれば古い参照は捨てる。
+適用済みのボーン回転はシーン上に残る。ウィンドウを閉じても姿勢は維持する。Reset 基準は `SessionState` に `GlobalObjectId` で残し、同じ Editor セッションのドメインリロード後も Reset できるようにする。環境確認中や推定中の実行フラグ、進捗、`CancellationTokenSource` はリロード後に持ち越さない。再有効化したウィンドウでは Estimate / Apply / Reset / Check を再び操作できる。Unity がドメインリロードで Undo 履歴を消すため、リロード前の Apply / Reset を Undo で戻すことはできない。Editor を終了すると SessionState も消える。アバターやボーンが破棄されていれば古い参照は捨てる。
 
 ## 呼び出し例
 

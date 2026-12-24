@@ -525,6 +525,75 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [UnityTest]
+        public IEnumerator EnvironmentCheckReloadEquivalentRestoresControls()
+        {
+            string check = Path.Combine(folder, "check stub.py");
+            File.WriteAllText(check,
+                "import os, sys, time\n" +
+                "time.sleep(6)\n" +
+                "sys.stdout.write('ok')\n");
+            window.TestCheckArguments = new[] { check };
+            window.SelectImage(image);
+            var pending = window.CheckEnvironmentAsync();
+            yield return WaitUntil(() => window.IsChecking && PythonRunner.ActiveCount > 0, 8);
+            Assert.IsTrue(Root.Q<Button>("cancel").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("check").enabledSelf);
+            InvokeWindow("OnDisable");
+            SetWindowField("checking", true);
+            SetWindowField("estimating", false);
+            InvokeWindow("OnEnable");
+            window.CreateGUI();
+            window.TestEstimatorScript = stub;
+            window.TestTimeoutSeconds = 20;
+            window.TestCheckArguments = new[] { check };
+            Root.Q<TextField>("python").value = python;
+            Root.Q<TextField>("model").value = model;
+            window.SelectImage(image);
+            Assert.IsFalse(window.IsChecking);
+            Assert.IsFalse(window.IsEstimating);
+            Assert.IsTrue(Root.Q<Button>("check").enabledSelf);
+            Assert.IsTrue(Root.Q<Button>("estimate").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("cancel").enabledSelf);
+            Assert.IsTrue(Root.Q<Button>("browse").enabledSelf);
+            yield return Run(pending);
+            yield return WaitUntil(() => PythonRunner.ActiveCount == 0, 8);
+            Assert.IsFalse(window.IsChecking);
+            Assert.IsTrue(Root.Q<Button>("check").enabledSelf);
+        }
+
+        [UnityTest]
+        public IEnumerator StaleEnvironmentCheckDoesNotClearNewCheck()
+        {
+            string check = Path.Combine(folder, "check stub.py");
+            File.WriteAllText(check,
+                "import os, sys, time\n" +
+                "time.sleep(6)\n" +
+                "sys.stdout.write('ok')\n");
+            window.TestCheckArguments = new[] { check };
+            var first = window.CheckEnvironmentAsync();
+            yield return WaitUntil(() => window.IsChecking && PythonRunner.ActiveCount > 0, 8);
+            InvokeWindow("OnDisable");
+            InvokeWindow("OnEnable");
+            window.CreateGUI();
+            window.TestEstimatorScript = stub;
+            window.TestTimeoutSeconds = 20;
+            window.TestCheckArguments = new[] { check };
+            window.TestCheckTimeoutSeconds = 20;
+            Root.Q<TextField>("python").value = python;
+            Root.Q<TextField>("model").value = model;
+            var second = window.CheckEnvironmentAsync();
+            yield return WaitUntil(() => window.IsChecking && PythonRunner.ActiveCount > 0, 8);
+            yield return Run(first);
+            Assert.IsTrue(window.IsChecking);
+            Assert.IsFalse(Root.Q<Button>("check").enabledSelf);
+            Assert.IsTrue(Root.Q<Button>("cancel").enabledSelf);
+            window.Cancel();
+            yield return Run(second);
+            yield return WaitUntil(() => PythonRunner.ActiveCount == 0, 8);
+            Assert.IsFalse(window.IsChecking);
+        }
+
+        [UnityTest]
         public IEnumerator ClosingWindowStopsEstimatorProcess()
         {
             window.SelectImage(slowImage);
@@ -683,6 +752,22 @@ namespace PhotoToPose.Editor.Tests
             {
                 return false;
             }
+        }
+
+        private void SetWindowField(string name, object value)
+        {
+            var field = typeof(PoseEditorWindow).GetField(name,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(field, name);
+            field.SetValue(window, value);
+        }
+
+        private void InvokeWindow(string name)
+        {
+            var method = typeof(PoseEditorWindow).GetMethod(name,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(method, name);
+            method.Invoke(window, null);
         }
     }
 }
