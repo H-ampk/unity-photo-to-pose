@@ -1,0 +1,39 @@
+---
+description: Photo to Pose のプロジェクト共通規則。開発基準、保護対象、Git と検証の扱い
+alwaysApply: true
+---
+
+# Photo to Pose: プロジェクト共通規則
+
+Unity Editor に触れる操作は `.cursor/rules/photo-to-pose-mcp.mdc` を優先する。
+このファイルは開発方針、保護対象、Git、検証報告の共通規則を定める。
+
+## 開発基準
+
+- Unity 2022.3.22f1 を検証基準とする。
+- Unity Editor 専用の UPM パッケージとして開発する。
+- Python 3.11、MediaPipe、CPU 推論を基本とする。
+- 画像を外部送信しない。
+- 有料アセット、FBX、モデル、参考画像を Git に追加しない。
+- 特定アバター専用のハードコードをしない。
+
+## 保護対象
+
+- 既存の Humanoid、BlendShape、指、骨長を保護する。
+- 変更対象以外の Transform を変更しない。
+- Undo / Redo / Reset の互換性を維持する。Unity 上での Undo / Redo 実行は `.cursor/rules/photo-to-pose-mcp.mdc` の保護規則に従う。
+- Prefab 原本を変更しない。
+
+## 実装と検証
+
+- 実装前に関連 Issue と既存コードを確認する。
+- 機能単位でブランチを作成する。
+- 回帰テストを追加し、既存テストを維持する。
+- 未検証事項を成功扱いにしない。
+- 不具合の原因を推測だけで断定しない。
+- 自動テストは `My project` で行う。
+- VRChat 実機検証は `sinra_claccidress` で行う。
+
+## Git
+
+- 明示的な許可なしに、コミット、Push、マージ、Issue のクローズを行わない。
