@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
 using UnityEditor.UIElements;
@@ -32,11 +33,15 @@ namespace PhotoToPose.Editor
         private bool estimating;
         private bool checking;
         private bool applied;
+        private CancellationTokenSource checkRun;
         internal string ImagePath { get; private set; }
         internal string TestEstimatorScript { get; set; }
+        internal IReadOnlyList<string> TestCheckArguments { get; set; }
         internal double TestTimeoutSeconds { get; set; } = PoseEstimator.DefaultTimeoutSeconds;
+        internal double TestCheckTimeoutSeconds { get; set; } = 20;
         internal PoseData CurrentPose => pose;
         internal bool IsEstimating => estimating;
+        internal bool IsChecking => checking;
 
         [MenuItem("Tools/Photo to Pose")]
         private static void Open()
@@ -222,7 +227,9 @@ namespace PhotoToPose.Editor
             Root.Q<Label>("image-error").text = error ?? "";
             Visible("image-error", error != null);
             Visible("estimate-error", false);
+            Visible("apply-status", false);
             Visible("progress", false);
+            RefreshEnvironment();
             RefreshControls();
         }
 
@@ -268,6 +275,7 @@ namespace PhotoToPose.Editor
         private void OnDisable()
         {
             InvalidateWork();
+            DisposeCheckRun();
             Undo.undoRedoPerformed -= OnUndoRedo;
             ReleaseImage();
             target = null;
@@ -283,9 +291,9 @@ namespace PhotoToPose.Editor
 
         private void OnUndoRedo()
         {
+            PruneRestCache();
             applied = target && PoseApplier.HasBaseline(target);
-            if (target && !PoseApplier.HasBaseline(target))
-                rests.Remove(target.GetInstanceID());
+            Visible("apply-status", false);
             RefreshControls();
         }
 
@@ -309,9 +317,16 @@ namespace PhotoToPose.Editor
             }
             if (previous != target)
             {
+                bool dropped = estimating || checking;
                 InvalidateWork();
                 applied = target && PoseApplier.HasBaseline(target);
                 Visible("apply-status", false);
+                if (dropped)
+                {
+                    ShowEstimateError(
+                        "The target avatar changed, so the in-flight estimate was discarded. Choose Estimate Pose to try again.");
+                    RefreshEnvironment();
+                }
             }
             if (!ReferenceEquals(field.value, target)) field.SetValueWithoutNotify(target);
             var status = Root.Q<Label>("status");
@@ -377,12 +392,14 @@ namespace PhotoToPose.Editor
             bool missing = MissingPath() != null;
             Visible("setup-link", missing);
             Visible("environment", !missing);
-            if (!missing && !estimating)
+            bool showingProgress = Root.Q("progress") != null &&
+                Root.Q("progress").style.display == DisplayStyle.Flex;
+            if (!missing && !estimating && !(checking && showingProgress))
             {
                 var environment = Root.Q<Label>("environment");
                 environment.text = RuntimePathsReady()
                     ? (pose != null
-                        ? "Pose estimated. Apply writes to the avatar."
+                        ? DescribeEstimatedEnvironment(pose)
                         : texture ? "Ready to estimate." : "Choose a PNG or JPEG, then estimate.")
                     : "Set an existing Python executable and model file.";
             }
@@ -391,6 +408,7 @@ namespace PhotoToPose.Editor
         internal async Task EstimateAsync()
         {
             if (estimating || checking) return;
+            PruneRestCache();
             if (!TryValidateEstimateInputs(out var error))
             {
                 FailEstimate(error);
@@ -453,12 +471,25 @@ namespace PhotoToPose.Editor
             pose = result.Pose;
             ApplyOverlay(pose);
             Visible("estimate-error", false);
+            ShowPartialConfidence(pose);
             RefreshEnvironment();
             RefreshControls();
         }
 
         internal void Cancel()
         {
+            if (checking)
+            {
+                checkGeneration++;
+                CancelCheckRun();
+                ShowProgress(null);
+                RefreshEnvironment();
+                if (MissingPath() == null)
+                    Root.Q<Label>("environment").text =
+                        "Environment check cancelled. Choose Check Environment to try again.";
+                RefreshControls();
+                return;
+            }
             if (!estimating) return;
             estimateGeneration++;
             estimating = false;
@@ -474,29 +505,42 @@ namespace PhotoToPose.Editor
 
         internal void Apply()
         {
-            if (estimating || pose == null) return;
+            if (estimating || checking || pose == null) return;
+            PruneRestCache();
             if (!IsValidHumanoid(target))
             {
-                ShowApplyStatus(DescribeEstimateError("INVALID_HUMANOID"), true);
+                ShowApplyStatus(DescribeApplyError("INVALID_HUMANOID"), true);
                 RefreshControls();
                 return;
             }
+            if (IsLowConfidence(pose))
+            {
+                ShowApplyStatus(DescribeApplyError("LOW_CONFIDENCE"), true);
+                RefreshControls();
+                return;
+            }
+            ShowPartialConfidence(pose);
             if (!BoneMapper.TryMap(target, out var map, out var diagnostics))
             {
                 ShowApplyStatus(DescribeMapError(diagnostics), true);
                 RefreshControls();
                 return;
             }
-            if (!TryGetRest(target, map, out var rest) ||
-                !PoseRetargeter.TrySolve(pose, map, rest, out var solution))
+            if (!TryGetRest(target, map, out var rest))
             {
-                ShowApplyStatus(DescribeEstimateError("LOW_CONFIDENCE"), true);
+                ShowApplyStatus(DescribeApplyError("REST_FAILED"), true);
+                RefreshControls();
+                return;
+            }
+            if (!PoseRetargeter.TrySolve(pose, map, rest, out var solution))
+            {
+                ShowApplyStatus(DescribeApplyError("SOLVE_FAILED"), true);
                 RefreshControls();
                 return;
             }
             if (!PoseApplier.TryApply(target, solution))
             {
-                ShowApplyStatus("Could not apply the pose. Confirm the avatar is a scene Humanoid and try again.", true);
+                ShowApplyStatus(DescribeApplyError("APPLY_FAILED"), true);
                 RefreshControls();
                 return;
             }
@@ -535,16 +579,23 @@ namespace PhotoToPose.Editor
 
             checking = true;
             int generation = ++checkGeneration;
+            DisposeCheckRun();
+            var cts = new CancellationTokenSource();
+            checkRun = cts;
+            string python = PythonPath();
+            var arguments = TestCheckArguments ??
+                new[] { "-c", "import mediapipe, PIL, sys; sys.stdout.write('ok')" };
+            double timeout = TestCheckTimeoutSeconds > 0 ? TestCheckTimeoutSeconds : 20;
             ShowProgress("Checking Python environment…");
             RefreshControls();
             PythonRunResult run;
             try
             {
                 run = await PythonRunner.RunAsync(
-                    PythonPath(),
-                    new[] { "-c", "import mediapipe, PIL, sys; sys.stdout.write('ok')" },
-                    TimeSpan.FromSeconds(20),
-                    default);
+                    python,
+                    arguments,
+                    TimeSpan.FromSeconds(timeout),
+                    cts.Token);
             }
             catch (Exception)
             {
@@ -557,17 +608,32 @@ namespace PhotoToPose.Editor
                 PythonRunner.Post(() => resume.TrySetResult(true));
                 await resume.Task;
             }
-            if (!this || generation != checkGeneration) return;
+
+            if (checkRun == cts)
+            {
+                checkRun = null;
+                try { cts.Dispose(); }
+                catch (Exception) { }
+            }
+
             checking = false;
+            if (!this) return;
+            if (generation != checkGeneration)
+            {
+                RefreshControls();
+                return;
+            }
+
             ShowProgress(null);
             if (run.Status == PythonRunStatus.Cancelled)
             {
+                RefreshEnvironment();
                 RefreshControls();
                 return;
             }
             if (run.Status == PythonRunStatus.TimedOut)
             {
-                ShowEstimateError(DescribeEstimateError("TIMEOUT"));
+                ShowEstimateError("Environment check timed out. Try again, or check that Python can import MediaPipe.");
             }
             else if (run.Status != PythonRunStatus.Completed || run.ExitCode != 0 ||
                      (run.Stdout ?? "").Trim() != "ok")
@@ -630,9 +696,42 @@ namespace PhotoToPose.Editor
             estimateGeneration++;
             checkGeneration++;
             estimating = false;
-            checking = false;
+            CancelCheckRun();
             PoseEstimator.InvalidateEstimate();
             if (Root != null && Root.Q("progress") != null) ShowProgress(null);
+        }
+
+        private void CancelCheckRun()
+        {
+            var run = checkRun;
+            if (run == null) return;
+            try { run.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        private void DisposeCheckRun()
+        {
+            var run = checkRun;
+            checkRun = null;
+            if (run == null) return;
+            try { run.Cancel(); }
+            catch (ObjectDisposedException) { }
+            try { run.Dispose(); }
+            catch (Exception) { }
+        }
+
+        private void PruneRestCache()
+        {
+            if (rests.Count == 0) return;
+            var stale = new List<int>();
+            foreach (var pair in rests)
+            {
+                var animator = EditorUtility.InstanceIDToObject(pair.Key) as Animator;
+                if (!animator || pair.Value == null || !pair.Value.BelongsTo(animator) ||
+                    !PoseApplier.HasBaseline(animator))
+                    stale.Add(pair.Key);
+            }
+            foreach (int id in stale) rests.Remove(id);
         }
 
         private void ShowProgress(string text)
@@ -669,7 +768,7 @@ namespace PhotoToPose.Editor
             bool humanoid = IsValidHumanoid(target);
             bool canReset = target && PoseApplier.HasBaseline(target);
             Root.Q<Button>("estimate").SetEnabled(!busy && ready);
-            Root.Q<Button>("cancel").SetEnabled(estimating);
+            Root.Q<Button>("cancel").SetEnabled(estimating || checking);
             Root.Q<Button>("apply").SetEnabled(!busy && pose != null && humanoid);
             Root.Q<Button>("reset").SetEnabled(!busy && canReset);
             Root.Q<Button>("check").SetEnabled(!busy && MissingPath() == null);
@@ -773,7 +872,7 @@ namespace PhotoToPose.Editor
                 case "NO_PERSON":
                     return "No person was detected. Use a photo with one clearly visible person and try again.";
                 case "LOW_CONFIDENCE":
-                    return "Pose confidence is too low. Use a clearer full-body photo and estimate again.";
+                    return "Torso confidence is too low. Use a photo where both shoulders and hips are clearly visible, then estimate again.";
                 case "INVALID_HUMANOID":
                     return "Select a Humanoid avatar in the scene before applying the pose.";
                 case "TIMEOUT":
@@ -796,13 +895,89 @@ namespace PhotoToPose.Editor
                     if (item.IsWarning) continue;
                     if (item.Issue == BoneIssue.NotHumanoid || item.Issue == BoneIssue.MissingAvatar ||
                         item.Issue == BoneIssue.InvalidAvatar)
-                        return DescribeEstimateError("INVALID_HUMANOID");
+                        return DescribeApplyError("INVALID_HUMANOID");
                     if (item.Issue == BoneIssue.MissingRequiredBone && item.BoneId.HasValue)
                         return "The avatar is missing the required " + item.BoneId.Value +
                                " bone. Use a Humanoid with a complete body rig.";
                 }
             }
             return "The selected avatar is not a valid scene Humanoid. Choose another Animator and try again.";
+        }
+
+        internal static string DescribeApplyError(string code)
+        {
+            switch (code)
+            {
+                case "LOW_CONFIDENCE":
+                    return "Torso confidence is too low to apply. Estimate again with a clearer full-body photo.";
+                case "INVALID_HUMANOID":
+                    return "Select a Humanoid avatar in the scene before applying the pose.";
+                case "REST_FAILED":
+                    return "Could not rebuild the avatar rest pose. Reset the avatar or reselect a complete scene Humanoid, then try Apply again.";
+                case "SOLVE_FAILED":
+                    return "Could not compute rotations from the estimated pose. Estimate again, then Apply.";
+                case "APPLY_FAILED":
+                    return "Could not apply the pose. Confirm the avatar is a scene Humanoid and try again.";
+                default:
+                    return "Could not apply the pose. Check the avatar and estimated pose, then try again.";
+            }
+        }
+
+        private void ShowPartialConfidence(PoseData data)
+        {
+            var parts = LowConfidenceParts(data);
+            if (parts.Count == 0)
+            {
+                if (!applied) Visible("apply-status", false);
+                return;
+            }
+            ShowApplyStatus(
+                "Low confidence landmarks: " + string.Join(", ", parts) +
+                ". Apply will skip those parts. Use a clearer photo if you need them.",
+                false);
+        }
+
+        private static List<string> LowConfidenceParts(PoseData data)
+        {
+            var parts = new List<string>();
+            if (data?.WorldLandmarks == null) return parts;
+            void Add(string name, params int[] indexes)
+            {
+                foreach (int index in indexes)
+                {
+                    var point = data.WorldLandmarks[index];
+                    if (Mathf.Min(point.Visibility, point.Presence) < PoseRetargeter.MinConfidence)
+                    {
+                        parts.Add(name);
+                        return;
+                    }
+                }
+            }
+
+            bool ears = Ready(data, 7) && Ready(data, 8);
+            bool eyes = Ready(data, 2) && Ready(data, 5);
+            if (!Ready(data, 0) || (!ears && !eyes)) parts.Add("head");
+            Add("left arm", 13, 15);
+            Add("right arm", 14, 16);
+            Add("left leg", 25, 27);
+            Add("right leg", 26, 28);
+            Add("left foot", 31);
+            Add("right foot", 32);
+            return parts;
+        }
+
+        private static bool Ready(PoseData data, int index)
+        {
+            var point = data.WorldLandmarks[index];
+            return Mathf.Min(point.Visibility, point.Presence) >= PoseRetargeter.MinConfidence;
+        }
+
+        private static string DescribeEstimatedEnvironment(PoseData data)
+        {
+            var parts = LowConfidenceParts(data);
+            if (parts.Count == 0) return "Pose estimated. Apply writes to the avatar.";
+            return "Pose estimated. Some landmarks have low confidence: " +
+                   string.Join(", ", parts) + ". Apply writes the reliable parts.";
         }
 
         private static string DescribeSkipped(PoseSolution solution)
