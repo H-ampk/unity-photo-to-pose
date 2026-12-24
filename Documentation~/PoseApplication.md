@@ -44,4 +44,6 @@ if (!BoneMapper.TryMap(animator, out var map, out _) ||
 PoseApplier.TryReset(animator);
 ```
 
-通常 UI では、推論成功だけではアバターを変えず、Apply を押したときに `BoneMapper`、基準姿勢、`PoseRetargeter`、`PoseApplier` を順に呼ぶ。2回目以降の Apply は、適用済みアバターの初回基準を再利用して回転の累積を防ぐ。Reset はアバターごとの初回適用直前の姿勢へ戻し、画像を変えても基準が残っていれば使える。
+通常 UI では、推論成功だけではアバターを変えず、Apply を押したときに `BoneMapper`、基準姿勢、`PoseRetargeter`、`PoseApplier` を順に呼ぶ。2回目以降の Apply は、適用済みアバターの初回基準を再利用して回転の累積を防ぐ。ウィンドウの `PoseRest` キャッシュが無いときは、Reset 用 Baseline のローカル回転と現在の階層から `PoseRest` をメモリ上で再構成する。この再構成は Transform を書かず、Undo、Prefab Override、Scene Dirty も変えない。未マップの中間ボーン、実親の回転とスケール、初期ボーン軸を含めてワールド姿勢を組み直す。安全に再構成できない場合は Apply を失敗させる。`PoseRest` は計算基準、Baseline は Reset 用の復元状態であり、互いに置き換えない。Reset はアバターごとの初回適用直前の姿勢へ戻し、画像を変えても基準が残っていれば使える。
+
+ドメインリロード後も、同じ Editor セッションなら Baseline は `SessionState` から戻る。ウィンドウが保持する `PoseRest` キャッシュは永続化しない。リロード後の再 Apply は Baseline から `PoseRest` を再構成する。Baseline を解決できない場合は再構成に失敗し、現行姿勢を新しい基準としては使わない。Editor 終了後の Baseline 永続化は行わない。

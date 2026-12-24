@@ -46,7 +46,15 @@ namespace PhotoToPose.Editor
             { Bone.RightFoot, Bone.RightToes }
         };
 
-        internal static bool TryCaptureRest(BoneMap map, out PoseRest rest)
+        internal static bool TryCaptureRest(BoneMap map, out PoseRest rest) =>
+            TryCaptureRest(map, null, out rest);
+
+        // restLocals, when set, replaces live local rotations for those transforms.
+        // Worlds are then rebuilt in memory so Apply can recapture rest without writing bones.
+        internal static bool TryCaptureRest(
+            BoneMap map,
+            IReadOnlyDictionary<Transform, Quaternion> restLocals,
+            out PoseRest rest)
         {
             rest = null;
             if (map == null) return false;
@@ -69,17 +77,99 @@ namespace PhotoToPose.Editor
             var worlds = new Dictionary<Transform, Vector3>();
             var worldRots = new Dictionary<Transform, Quaternion>();
             var worldScales = new Dictionary<Transform, Vector3>();
-            foreach (var t in animator.GetComponentsInChildren<Transform>(true))
+            var hierarchy = animator.GetComponentsInChildren<Transform>(true);
+            var live = new HashSet<Transform>();
+            foreach (var t in hierarchy)
             {
+                if (!t) return false;
+                live.Add(t);
                 positions[t] = t.localPosition;
-                rotations[t] = t.localRotation;
                 scales[t] = t.localScale;
-                worlds[t] = t.position;
-                worldRots[t] = t.rotation;
-                worldScales[t] = t.lossyScale;
+                var rotation = t.localRotation;
+                if (restLocals != null && restLocals.TryGetValue(t, out var stored))
+                    rotation = stored;
+                if (restLocals != null && !Normalize(ref rotation)) return false;
+                rotations[t] = rotation;
             }
+
+            if (restLocals != null)
+            {
+                foreach (var pair in restLocals)
+                    if (!pair.Key || !live.Contains(pair.Key)) return false;
+                if (!TryRebuildWorlds(animator.transform, positions, rotations, scales,
+                    worlds, worldRots, worldScales))
+                    return false;
+            }
+            else
+            {
+                foreach (var t in hierarchy)
+                {
+                    worlds[t] = t.position;
+                    worldRots[t] = t.rotation;
+                    worldScales[t] = t.lossyScale;
+                }
+            }
+
             rest = new PoseRest(animator, mapped, positions, rotations, scales, worlds, worldRots, worldScales);
             return true;
+        }
+
+        private static bool TryRebuildWorlds(
+            Transform root,
+            Dictionary<Transform, Vector3> positions,
+            Dictionary<Transform, Quaternion> rotations,
+            Dictionary<Transform, Vector3> scales,
+            Dictionary<Transform, Vector3> worlds,
+            Dictionary<Transform, Quaternion> worldRots,
+            Dictionary<Transform, Vector3> worldScales)
+        {
+            if (!root) return false;
+            var ordered = new List<Transform>(positions.Keys);
+            ordered.Sort((a, b) => Depth(a).CompareTo(Depth(b)));
+            foreach (var t in ordered)
+            {
+                Vector3 parentPos;
+                Quaternion parentRot;
+                Vector3 parentScale;
+                if (t.parent && positions.ContainsKey(t.parent))
+                {
+                    if (!worlds.TryGetValue(t.parent, out parentPos) ||
+                        !worldRots.TryGetValue(t.parent, out parentRot) ||
+                        !worldScales.TryGetValue(t.parent, out parentScale))
+                        return false;
+                }
+                else if (t.parent)
+                {
+                    parentPos = t.parent.position;
+                    parentRot = t.parent.rotation;
+                    parentScale = t.parent.lossyScale;
+                }
+                else
+                {
+                    parentPos = Vector3.zero;
+                    parentRot = Quaternion.identity;
+                    parentScale = Vector3.one;
+                }
+
+                if (!IsFinite(parentPos) || !Normalize(ref parentRot) || !IsFinite(parentScale))
+                    return false;
+                var worldPos = parentPos + parentRot * Vector3.Scale(positions[t], parentScale);
+                var worldRot = parentRot * rotations[t];
+                var worldScale = Vector3.Scale(parentScale, scales[t]);
+                if (!IsFinite(worldPos) || !Normalize(ref worldRot) || !IsFinite(worldScale))
+                    return false;
+                worlds[t] = worldPos;
+                worldRots[t] = worldRot;
+                worldScales[t] = worldScale;
+            }
+            return worlds.ContainsKey(root);
+        }
+
+        private static int Depth(Transform bone)
+        {
+            int depth = 0;
+            for (var t = bone; t; t = t.parent) depth++;
+            return depth;
         }
 
         internal static bool TrySolve(PoseData pose, BoneMap map, PoseRest rest, out PoseSolution solution)
