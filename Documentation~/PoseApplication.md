@@ -11,6 +11,8 @@
 
 2回目以降の Apply は、すでに保存したボーンの Reset 基準を上書きしない。まだ書いていないボーンは、初めて書く直前の回転を追加する。アバターごとに独立し、別アバターの保存状態は共有しない。Reset が成功したあとの次の Apply では、その時点の姿勢を新しい基準にする。
 
+初回 Apply の直前に、その Prefab インスタンスの Override 一覧も保存する。再 Apply ではこの初回記録を上書きしない。Reset はツールが書いたボーンの `m_LocalRotation` と `m_LocalEulerAnglesHint` だけを初回記録へ戻し、ユーザーが先に持っていた Override と対象外プロパティは残す。一括 Revert は使わない。Prefab 原本には書かない。
+
 ## 適用
 
 1. メインスレッドで `BoneMapper.TryMap` する。永続アセット、Prefab Stage、プレビューシーン、無効な Animator / Avatar / 非 Humanoid は拒否する。
@@ -26,6 +28,8 @@
 `Undo.IncrementCurrentGroup`、`Undo.RecordObjects`、`Undo.SetCurrentGroupName`、`Undo.CollapseUndoOperations` を使う。失敗時は `Undo.RevertAllDownToGroup` でその操作だけを戻し、以前の履歴は残す。Reset も Undo / Redo できる。Reset 基準は Undo 対象の Editor 専用オブジェクトに載せ、Undo / Redo と保存状態を揃える。
 
 Apply 前の Reset、Reset の連続実行は何も変更しない。Apply を Undo したあとは、その Apply が無かった状態に戻るので、直後の手動編集を Reset で消さない。
+
+Apply 後に、ツールが書いたボーンの現在回転が最終適用値と 0.05 度を超えて違う場合は競合とする。再 Apply と Reset はその編集を黙って上書きせず、何も変更しない。手や BlendShape など対象外の編集は競合にしない。競合したボーン名を表示し、ユーザーが Undo するか適用値へ戻すまで Reset 用の記録を残す。
 
 ## ドメインリロード
 

@@ -9,13 +9,15 @@ namespace PhotoToPose.Editor
 {
     // Writes solved local rotations onto a scene Humanoid. Does not keep overwriting after Apply.
     // PoseRest is the retargeting reference. The reset baseline is a separate per-avatar snapshot
-    // of local rotations taken immediately before the first successful write of each bone.
+    // of local rotations and Prefab overrides taken immediately before the first successful write.
     [InitializeOnLoad]
     internal static class PoseApplier
     {
         internal const string ApplyUndoName = "Apply Pose";
         internal const string ResetUndoName = "Reset Pose";
+        internal const string ConflictCode = "POSE_CONFLICT";
         private const string SessionKey = "PhotoToPose.PoseApplier.Baselines.v1";
+        private const float ConflictAngle = .05f;
 
         // Parent-to-child. Hands and fingers are never written.
         private static readonly Bone[] Order =
@@ -35,6 +37,8 @@ namespace PhotoToPose.Editor
             Undo.undoRedoPerformed += OnUndoRedo;
             EditorApplication.delayCall += RestoreSession;
         }
+
+        internal static string LastConflict { get; private set; }
 
         internal static bool HasBaseline(Animator animator)
         {
@@ -67,19 +71,23 @@ namespace PhotoToPose.Editor
 
         internal static bool TryApply(Animator animator, PoseSolution solution)
         {
+            LastConflict = null;
             if (!IsMainThread() || solution == null) return false;
             if (!BoneMapper.TryMap(animator, out var map, out _)) return false;
             if (!solution.Matches(animator, map)) return false;
             if (!TryCollect(map, solution, out var writes) || writes.Count == 0) return false;
+            if (HasConflict(animator)) return false;
             return Commit(animator, writes, ApplyUndoName, true);
         }
 
         internal static bool TryReset(Animator animator)
         {
+            LastConflict = null;
             if (!IsMainThread()) return false;
             Prune();
             if (!BoneMapper.TryMap(animator, out var map, out _)) return false;
             if (!TryFind(animator, out var baseline) || baseline.bones.Count == 0) return false;
+            if (HasConflict(animator)) return false;
 
             var writes = new List<Write>(baseline.bones.Count);
             foreach (var pair in baseline.bones)
@@ -97,8 +105,37 @@ namespace PhotoToPose.Editor
         {
             EnsureStore();
             store.baselines.Clear();
+            LastConflict = null;
             SyncPayload();
             Persist();
+        }
+
+        internal static void ReloadSessionForTests()
+        {
+            EnsureStore();
+            store.baselines.Clear();
+            LastConflict = null;
+            var json = SessionState.GetString(SessionKey, "");
+            if (string.IsNullOrEmpty(json)) return;
+            LoadPayload(json);
+            Prune();
+            SyncPayload();
+        }
+
+        private static bool HasConflict(Animator animator)
+        {
+            if (!TryFind(animator, out var baseline) || baseline.applied.Count == 0) return false;
+            var names = new List<string>();
+            foreach (var pair in baseline.applied)
+            {
+                if (!pair.Key) continue;
+                if (Quaternion.Angle(pair.Key.localRotation, pair.Value) <= ConflictAngle) continue;
+                names.Add(pair.Key.name);
+            }
+            if (names.Count == 0) return false;
+            names.Sort(StringComparer.Ordinal);
+            LastConflict = string.Join(", ", names);
+            return true;
         }
 
         private static bool TryCollect(BoneMap map, PoseSolution solution, out List<Write> writes)
@@ -139,10 +176,12 @@ namespace PhotoToPose.Editor
                 if (!applying && !TryFind(animator, out _)) return Fail(group, snapshot, previous);
 
                 SyncPayload();
-                var recorded = new Object[writes.Count + 1];
-                for (int i = 0; i < writes.Count; i++) recorded[i] = writes[i].bone;
-                recorded[writes.Count] = store;
-                Undo.RecordObjects(recorded, undoName);
+                var recorded = new List<Object>(writes.Count + 2);
+                for (int i = 0; i < writes.Count; i++) recorded.Add(writes[i].bone);
+                recorded.Add(store);
+                var prefabRoot = PrefabRoot(animator);
+                if (prefabRoot) recorded.Add(prefabRoot);
+                Undo.RecordObjects(recorded.ToArray(), undoName);
                 if (applying) CaptureMissing(animator, writes);
 
                 foreach (var write in writes)
@@ -153,10 +192,17 @@ namespace PhotoToPose.Editor
                         PrefabUtility.RecordPrefabInstancePropertyModifications(write.bone);
                 }
 
-                if (!applying) Remove(animator);
+                if (applying) RecordApplied(animator, writes);
+                else
+                {
+                    if (!TryFind(animator, out var baseline) || !RestoreOverrides(animator, baseline))
+                        throw new InvalidOperationException();
+                    Remove(animator);
+                }
                 SyncPayload();
                 Persist();
                 Undo.CollapseUndoOperations(group);
+                LastConflict = null;
                 return true;
             }
             catch (Exception)
@@ -189,6 +235,7 @@ namespace PhotoToPose.Editor
                     animatorId = animator.GetInstanceID(),
                     globalId = GlobalObjectId.GetGlobalObjectIdSlow(animator).ToString()
                 };
+                CaptureOverrides(animator, baseline);
                 store.baselines.Add(baseline);
             }
 
@@ -200,6 +247,98 @@ namespace PhotoToPose.Editor
                 baseline.bones[write.bone] = current;
                 baseline.boneIds[write.bone] = GlobalObjectId.GetGlobalObjectIdSlow(write.bone).ToString();
             }
+        }
+
+        private static void RecordApplied(Animator animator, List<Write> writes)
+        {
+            if (!TryFind(animator, out var baseline)) return;
+            foreach (var write in writes)
+            {
+                if (!write.bone) continue;
+                var rotation = write.rotation;
+                if (!PoseRetargeter.Normalize(ref rotation)) rotation = write.bone.localRotation;
+                baseline.applied[write.bone] = rotation;
+            }
+        }
+
+        private static void CaptureOverrides(Animator animator, Baseline baseline)
+        {
+            var root = PrefabRoot(animator);
+            if (!root) return;
+            baseline.prefabRootId = GlobalObjectId.GetGlobalObjectIdSlow(root).ToString();
+            baseline.modifications = CloneModifications(PrefabUtility.GetPropertyModifications(root));
+        }
+
+        private static bool RestoreOverrides(Animator animator, Baseline baseline)
+        {
+            var root = PrefabRoot(animator);
+            if (!root) return true;
+            if (baseline.modifications == null) return false;
+
+            var sources = new HashSet<Object>();
+            foreach (var bone in baseline.bones.Keys)
+            {
+                if (!bone) return false;
+                AddSources(bone, sources);
+            }
+
+            var current = PrefabUtility.GetPropertyModifications(root) ?? Array.Empty<PropertyModification>();
+            var restored = new List<PropertyModification>(current.Length + baseline.modifications.Length);
+            foreach (var item in current)
+            {
+                if (IsToolRotation(item, sources)) continue;
+                restored.Add(CloneModification(item));
+            }
+            foreach (var item in baseline.modifications)
+            {
+                if (!IsToolRotation(item, sources)) continue;
+                restored.Add(CloneModification(item));
+            }
+            PrefabUtility.SetPropertyModifications(root, restored.ToArray());
+            return true;
+        }
+
+        private static GameObject PrefabRoot(Animator animator)
+        {
+            if (!animator || !PrefabUtility.IsPartOfPrefabInstance(animator.gameObject)) return null;
+            return PrefabUtility.GetNearestPrefabInstanceRoot(animator.gameObject);
+        }
+
+        private static void AddSources(Transform bone, HashSet<Object> sources)
+        {
+            var source = PrefabUtility.GetCorrespondingObjectFromSource(bone);
+            if (source) sources.Add(source);
+            var original = PrefabUtility.GetCorrespondingObjectFromOriginalSource(bone);
+            if (original) sources.Add(original);
+        }
+
+        private static bool IsToolRotation(PropertyModification modification, HashSet<Object> sources)
+        {
+            if (modification == null || !modification.target || !sources.Contains(modification.target))
+                return false;
+            string path = modification.propertyPath ?? "";
+            return path.StartsWith("m_LocalRotation.", StringComparison.Ordinal) ||
+                   path.StartsWith("m_LocalEulerAnglesHint.", StringComparison.Ordinal);
+        }
+
+        private static PropertyModification[] CloneModifications(PropertyModification[] source)
+        {
+            if (source == null) return Array.Empty<PropertyModification>();
+            var clone = new PropertyModification[source.Length];
+            for (int i = 0; i < source.Length; i++) clone[i] = CloneModification(source[i]);
+            return clone;
+        }
+
+        private static PropertyModification CloneModification(PropertyModification source)
+        {
+            if (source == null) return new PropertyModification();
+            return new PropertyModification
+            {
+                target = source.target,
+                propertyPath = source.propertyPath,
+                value = source.value,
+                objectReference = source.objectReference
+            };
         }
 
         private static List<Write> Snapshot(List<Write> writes)
@@ -264,6 +403,7 @@ namespace PhotoToPose.Editor
                 {
                     item.bones.Remove(bone);
                     item.boneIds.Remove(bone);
+                    item.applied.Remove(bone);
                 }
                 if (item.bones.Count == 0) store.baselines.RemoveAt(i);
             }
@@ -309,6 +449,7 @@ namespace PhotoToPose.Editor
                 var bones = new List<string>();
                 var instanceIds = new List<int>();
                 var rotations = new List<Quaternion>();
+                var applied = new List<Quaternion>();
                 foreach (var pair in item.bones)
                 {
                     if (!pair.Key) continue;
@@ -317,17 +458,41 @@ namespace PhotoToPose.Editor
                         : GlobalObjectId.GetGlobalObjectIdSlow(pair.Key).ToString());
                     instanceIds.Add(pair.Key.GetInstanceID());
                     rotations.Add(pair.Value);
+                    applied.Add(item.applied.TryGetValue(pair.Key, out var last) ? last : pair.Value);
                 }
                 dump.avatars[i] = new SessionAvatar
                 {
                     animatorId = item.globalId ?? "",
                     instanceId = item.animatorId,
+                    prefabRootId = item.prefabRootId ?? "",
                     boneIds = bones.ToArray(),
                     boneInstanceIds = instanceIds.ToArray(),
-                    rotations = rotations.ToArray()
+                    rotations = rotations.ToArray(),
+                    applied = applied.ToArray(),
+                    modifications = SerializeModifications(item.modifications)
                 };
             }
             return JsonUtility.ToJson(dump);
+        }
+
+        private static SessionModification[] SerializeModifications(PropertyModification[] modifications)
+        {
+            if (modifications == null) return Array.Empty<SessionModification>();
+            var dump = new SessionModification[modifications.Length];
+            for (int i = 0; i < modifications.Length; i++)
+            {
+                var item = modifications[i] ?? new PropertyModification();
+                dump[i] = new SessionModification
+                {
+                    targetId = item.target ? GlobalObjectId.GetGlobalObjectIdSlow(item.target).ToString() : "",
+                    propertyPath = item.propertyPath ?? "",
+                    value = item.value ?? "",
+                    objectReferenceId = item.objectReference
+                        ? GlobalObjectId.GetGlobalObjectIdSlow(item.objectReference).ToString()
+                        : ""
+                };
+            }
+            return dump;
         }
 
         private static void LoadPayload(string json)
@@ -347,7 +512,9 @@ namespace PhotoToPose.Editor
                     animatorId = animator.GetInstanceID(),
                     globalId = string.IsNullOrEmpty(avatar.animatorId)
                         ? GlobalObjectId.GetGlobalObjectIdSlow(animator).ToString()
-                        : avatar.animatorId
+                        : avatar.animatorId,
+                    prefabRootId = avatar.prefabRootId ?? "",
+                    modifications = DeserializeModifications(avatar.modifications)
                 };
                 int count = avatar.rotations.Length;
                 for (int i = 0; i < count; i++)
@@ -359,9 +526,38 @@ namespace PhotoToPose.Editor
                     baseline.boneIds[bone] = avatar.boneIds != null && i < avatar.boneIds.Length
                         ? avatar.boneIds[i]
                         : GlobalObjectId.GetGlobalObjectIdSlow(bone).ToString();
+                    var applied = avatar.applied != null && i < avatar.applied.Length
+                        ? avatar.applied[i]
+                        : rotation;
+                    if (!PoseRetargeter.Normalize(ref applied)) applied = rotation;
+                    baseline.applied[bone] = applied;
                 }
                 if (baseline.bones.Count > 0) store.baselines.Add(baseline);
             }
+        }
+
+        private static PropertyModification[] DeserializeModifications(SessionModification[] modifications)
+        {
+            if (modifications == null) return Array.Empty<PropertyModification>();
+            var restored = new List<PropertyModification>(modifications.Length);
+            foreach (var item in modifications)
+            {
+                if (item == null) continue;
+                restored.Add(new PropertyModification
+                {
+                    target = ResolveObject(item.targetId),
+                    propertyPath = item.propertyPath ?? "",
+                    value = item.value ?? "",
+                    objectReference = ResolveObject(item.objectReferenceId)
+                });
+            }
+            return restored.ToArray();
+        }
+
+        private static Object ResolveObject(string id)
+        {
+            if (string.IsNullOrEmpty(id) || !GlobalObjectId.TryParse(id, out var parsed)) return null;
+            return GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
         }
 
         private static Animator ResolveAnimator(SessionAvatar avatar)
@@ -393,9 +589,16 @@ namespace PhotoToPose.Editor
             var clone = new List<Baseline>(store.baselines.Count);
             foreach (var item in store.baselines)
             {
-                var copy = new Baseline { animatorId = item.animatorId, globalId = item.globalId };
+                var copy = new Baseline
+                {
+                    animatorId = item.animatorId,
+                    globalId = item.globalId,
+                    prefabRootId = item.prefabRootId,
+                    modifications = CloneModifications(item.modifications)
+                };
                 foreach (var pair in item.bones) copy.bones[pair.Key] = pair.Value;
                 foreach (var pair in item.boneIds) copy.boneIds[pair.Key] = pair.Value;
+                foreach (var pair in item.applied) copy.applied[pair.Key] = pair.Value;
                 clone.Add(copy);
             }
             return clone;
@@ -439,8 +642,11 @@ namespace PhotoToPose.Editor
         {
             internal int animatorId;
             internal string globalId;
+            internal string prefabRootId;
+            internal PropertyModification[] modifications;
             internal readonly Dictionary<Transform, Quaternion> bones = new Dictionary<Transform, Quaternion>();
             internal readonly Dictionary<Transform, string> boneIds = new Dictionary<Transform, string>();
+            internal readonly Dictionary<Transform, Quaternion> applied = new Dictionary<Transform, Quaternion>();
         }
 
         [Serializable]
@@ -454,9 +660,21 @@ namespace PhotoToPose.Editor
         {
             public string animatorId;
             public int instanceId;
+            public string prefabRootId;
             public string[] boneIds;
             public int[] boneInstanceIds;
             public Quaternion[] rotations;
+            public Quaternion[] applied;
+            public SessionModification[] modifications;
+        }
+
+        [Serializable]
+        private sealed class SessionModification
+        {
+            public string targetId;
+            public string propertyPath;
+            public string value;
+            public string objectReferenceId;
         }
     }
 

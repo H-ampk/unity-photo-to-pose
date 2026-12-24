@@ -542,7 +542,7 @@ namespace PhotoToPose.Editor
             }
             if (!PoseApplier.TryApply(target, solution))
             {
-                ShowApplyStatus(DescribeApplyError("APPLY_FAILED"), true);
+                ShowApplyStatus(DescribeApplyFailure(), true);
                 RefreshControls();
                 return;
             }
@@ -558,7 +558,9 @@ namespace PhotoToPose.Editor
             if (!target || !PoseApplier.HasBaseline(target)) return;
             if (!PoseApplier.TryReset(target))
             {
-                ShowApplyStatus("Could not reset the pose. Select the same scene Humanoid and try again.", true);
+                ShowApplyStatus(string.IsNullOrEmpty(PoseApplier.LastConflict)
+                    ? "Could not reset the pose. Select the same scene Humanoid and try again."
+                    : DescribeConflict(PoseApplier.LastConflict), true);
                 RefreshControls();
                 return;
             }
@@ -934,9 +936,24 @@ namespace PhotoToPose.Editor
                     return "Could not compute rotations from the estimated pose. Estimate again, then Apply.";
                 case "APPLY_FAILED":
                     return "Could not apply the pose. Confirm the avatar is a scene Humanoid and try again.";
+                case "POSE_CONFLICT":
+                    return "A bone was edited after Apply. Undo that edit or restore the applied rotation, then try again.";
                 default:
                     return "Could not apply the pose. Check the avatar and estimated pose, then try again.";
             }
+        }
+
+        private static string DescribeApplyFailure()
+        {
+            return string.IsNullOrEmpty(PoseApplier.LastConflict)
+                ? DescribeApplyError("APPLY_FAILED")
+                : DescribeConflict(PoseApplier.LastConflict);
+        }
+
+        internal static string DescribeConflict(string bones)
+        {
+            return "A bone was edited after Apply (" + bones +
+                   "). Undo that edit or restore the applied rotation, then try again. The current values were kept.";
         }
 
         private void ShowPartialConfidence(PoseData data)

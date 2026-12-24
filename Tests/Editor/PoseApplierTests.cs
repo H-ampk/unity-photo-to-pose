@@ -216,11 +216,17 @@ namespace PhotoToPose.Editor.Tests
         public void ResetAfterManualAdjustmentRestoresBaseline()
         {
             var animator = Rig(true, 1f);
-            var baseline = Snapshot(animator);
             Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            var appliedHead = bones[Bone.Head].localRotation;
             bones[Bone.Head].localRotation = Quaternion.Euler(12, 8, 0);
             var hand = Quaternion.Euler(0, 25, 0);
             bones[Bone.LeftHand].localRotation = hand;
+            var posed = Snapshot(animator);
+            Assert.IsFalse(PoseApplier.TryReset(animator));
+            StringAssert.Contains(bones[Bone.Head].name, PoseApplier.LastConflict);
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+            AssertRotation(bones[Bone.LeftHand], hand);
+            bones[Bone.Head].localRotation = appliedHead;
             Assert.IsTrue(PoseApplier.TryReset(animator));
             AssertRotation(bones[Bone.Head], Quaternion.identity);
             AssertRotation(bones[Bone.LeftHand], hand);
@@ -470,6 +476,268 @@ namespace PhotoToPose.Editor.Tests
                 Assert.IsTrue(PrefabUtility.IsPartOfPrefabInstance(instance));
             }
             finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void PrefabResetRestoresOverridesWithoutExistingBoneOverride()
+        {
+            AssertPrefabReset(false, Sequence.ApplyReset);
+        }
+
+        [Test]
+        public void PrefabResetAfterReapplyRestoresOverrides()
+        {
+            AssertPrefabReset(false, Sequence.ApplyReapplyReset);
+        }
+
+        [Test]
+        public void PrefabResetAfterUndoRedoRestoresOverrides()
+        {
+            AssertPrefabReset(false, Sequence.ApplyUndoRedoReset);
+        }
+
+        [Test]
+        public void PrefabResetKeepsExistingBoneOverride()
+        {
+            AssertPrefabReset(true, Sequence.ApplyReset);
+        }
+
+        [Test]
+        public void PrefabResetUndoRedoKeepsOverrideConsistency()
+        {
+            WithPrefab(false, (prefab, instance, animator) =>
+            {
+                var before = OverrideKeys(instance);
+                var rest = Snapshot(animator);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var posedOverrides = OverrideKeys(instance);
+                Assert.IsTrue(PoseApplier.TryReset(animator));
+                CollectionAssert.AreEqual(rest, Snapshot(animator));
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+                Undo.PerformUndo();
+                CollectionAssert.AreEqual(posed, Snapshot(animator));
+                CollectionAssert.AreEqual(posedOverrides, OverrideKeys(instance));
+                Assert.IsTrue(PoseApplier.HasBaseline(animator));
+                Undo.PerformRedo();
+                CollectionAssert.AreEqual(rest, Snapshot(animator));
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+                Assert.IsFalse(PoseApplier.HasBaseline(animator));
+                Assert.AreEqual(EditorJsonUtility.ToJson(prefab.transform), PrefabJson(prefab));
+            });
+        }
+
+        [Test]
+        public void PrefabManualEditConflictDoesNotOverwrite()
+        {
+            WithPrefab(true, (prefab, instance, animator) =>
+            {
+                var before = OverrideKeys(instance);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var appliedHead = bones[Bone.Head].localRotation;
+                bones[Bone.Head].localRotation = Quaternion.Euler(10f, 4f, 0f);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(bones[Bone.Head]);
+                var edited = Snapshot(animator);
+                var editedOverrides = OverrideKeys(instance);
+                Assert.IsFalse(PoseApplier.TryReset(animator));
+                StringAssert.Contains(bones[Bone.Head].name, PoseApplier.LastConflict);
+                CollectionAssert.AreEqual(edited, Snapshot(animator));
+                CollectionAssert.AreEqual(editedOverrides, OverrideKeys(instance));
+                Assert.IsFalse(PoseApplier.TryApply(animator, SolvePrefab(animator, BentLimbs())));
+                CollectionAssert.AreEqual(edited, Snapshot(animator));
+                bones[Bone.Head].localRotation = appliedHead;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(bones[Bone.Head]);
+                Assert.IsTrue(PoseApplier.TryReset(animator));
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+                Assert.AreEqual(EditorJsonUtility.ToJson(prefab.transform), PrefabJson(prefab));
+            });
+        }
+
+        [Test]
+        public void PrefabResetKeepsUnrelatedHandAndBlendShapeEdits()
+        {
+            WithPrefab(false, (prefab, instance, animator) =>
+            {
+                var mesh = new Mesh();
+                generated.Add(mesh);
+                mesh.vertices = new[] { Vector3.zero, Vector3.up, Vector3.right };
+                mesh.AddBlendShapeFrame("Smile", 100, new[] { Vector3.up, Vector3.zero, Vector3.zero }, null, null);
+                var body = new GameObject("Body");
+                body.transform.SetParent(instance.transform, false);
+                var renderer = body.AddComponent<SkinnedMeshRenderer>();
+                renderer.sharedMesh = mesh;
+                renderer.SetBlendShapeWeight(0, 42);
+                var before = OverrideKeys(instance);
+                var rest = Snapshot(animator);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var hand = Quaternion.Euler(0f, 25f, 0f);
+                bones[Bone.LeftHand].localRotation = hand;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(bones[Bone.LeftHand]);
+                renderer.SetBlendShapeWeight(0, 17);
+                Assert.IsTrue(PoseApplier.TryReset(animator));
+                AssertRotation(bones[Bone.LeftHand], hand);
+                Assert.AreEqual(17, renderer.GetBlendShapeWeight(0));
+                foreach (var pair in bones)
+                    if (pair.Key != Bone.LeftHand && pair.Key != Bone.RightHand)
+                        AssertRotation(pair.Value, Quaternion.identity);
+                var after = OverrideKeys(instance);
+                foreach (var item in before)
+                    CollectionAssert.Contains(after, item);
+                Assert.IsTrue(after.Any(item => item.StartsWith(bones[Bone.LeftHand].name + "|m_LocalRotation",
+                    StringComparison.Ordinal)));
+                CollectionAssert.AreNotEqual(rest, Snapshot(animator));
+                Assert.AreEqual(EditorJsonUtility.ToJson(prefab.transform), PrefabJson(prefab));
+            });
+        }
+
+        [Test]
+        public void PrefabMultipleAvatarsKeepOwnOverrides()
+        {
+            GameObject firstPrefab = null, secondPrefab = null;
+            string firstPath = "Assets/PoseOverrideA-" + Guid.NewGuid().ToString("N") + ".prefab";
+            string secondPath = "Assets/PoseOverrideB-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var first = CreatePrefabInstance(firstPath, true, out firstPrefab);
+                var firstBones = new Dictionary<Bone, Transform>(bones);
+                var firstBefore = OverrideKeys(first.gameObject);
+                var firstRest = Snapshot(first);
+                var second = CreatePrefabInstance(secondPath, false, out secondPrefab);
+                var secondBones = new Dictionary<Bone, Transform>(bones);
+                var secondBefore = OverrideKeys(second.gameObject);
+                Assert.IsTrue(PoseApplier.TryApply(first, Solve(first, RaisedLeftArm(), firstBones)));
+                Assert.IsTrue(PoseApplier.TryApply(second, Solve(second, BentLimbs(), secondBones)));
+                Assert.IsTrue(PoseApplier.TryReset(first));
+                CollectionAssert.AreEqual(firstRest, Snapshot(first));
+                CollectionAssert.AreEqual(firstBefore, OverrideKeys(first.gameObject));
+                CollectionAssert.AreNotEqual(secondBefore, OverrideKeys(second.gameObject));
+                Assert.IsTrue(PoseApplier.TryReset(second));
+                CollectionAssert.AreEqual(secondBefore, OverrideKeys(second.gameObject));
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(firstPath);
+                AssetDatabase.DeleteAsset(secondPath);
+            }
+        }
+
+        [Test]
+        public void PrefabReloadSessionRestoresOverridesOnReset()
+        {
+            WithPrefab(true, (prefab, instance, animator) =>
+            {
+                var before = OverrideKeys(instance);
+                var rest = Snapshot(animator);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                PoseApplier.ReloadSessionForTests();
+                Assert.IsTrue(PoseApplier.HasBaseline(animator));
+                Assert.IsTrue(PoseApplier.TryReset(animator));
+                CollectionAssert.AreEqual(rest, Snapshot(animator));
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+                Assert.AreEqual(EditorJsonUtility.ToJson(prefab.transform), PrefabJson(prefab));
+            });
+        }
+
+        [Test]
+        public void PrefabRepeatedApplyThenResetRestoresOverrides()
+        {
+            WithPrefab(false, (prefab, instance, animator) =>
+            {
+                var before = OverrideKeys(instance);
+                var rest = Snapshot(animator);
+                Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+                Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var poseRest));
+                Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, poseRest, out var raised));
+                Assert.IsTrue(PoseApplier.TryApply(animator, raised));
+                Assert.IsTrue(PoseRetargeter.TrySolve(Data(BentLimbs()), map, poseRest, out var bent));
+                Assert.IsTrue(PoseApplier.TryApply(animator, bent));
+                Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, poseRest, out var again));
+                Assert.IsTrue(PoseApplier.TryApply(animator, again));
+                Assert.IsTrue(PoseApplier.TryReset(animator));
+                CollectionAssert.AreEqual(rest, Snapshot(animator));
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+            });
+        }
+
+        private enum Sequence { ApplyReset, ApplyReapplyReset, ApplyUndoRedoReset }
+
+        private void AssertPrefabReset(bool existingOverride, Sequence sequence)
+        {
+            WithPrefab(existingOverride, (prefab, instance, animator) =>
+            {
+                var before = OverrideKeys(instance);
+                var rest = Snapshot(animator);
+                string prefabJson = PrefabJson(prefab);
+                Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+                Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var poseRest));
+                Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, poseRest, out var raised));
+                Assert.IsTrue(PoseApplier.TryApply(animator, raised));
+                CollectionAssert.AreNotEqual(before, OverrideKeys(instance));
+                if (sequence == Sequence.ApplyReapplyReset)
+                {
+                    Assert.IsTrue(PoseRetargeter.TrySolve(Data(BentLimbs()), map, poseRest, out var bent));
+                    Assert.IsTrue(PoseApplier.TryApply(animator, bent));
+                }
+                else if (sequence == Sequence.ApplyUndoRedoReset)
+                {
+                    Undo.PerformUndo();
+                    CollectionAssert.AreEqual(before, OverrideKeys(instance));
+                    Undo.PerformRedo();
+                }
+                Assert.IsTrue(PoseApplier.TryReset(animator));
+                CollectionAssert.AreEqual(rest, Snapshot(animator));
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+                Assert.AreEqual(prefabJson, PrefabJson(prefab));
+            });
+        }
+
+        private void WithPrefab(bool existingOverride, Action<GameObject, GameObject, Animator> body)
+        {
+            string path = "Assets/PoseOverride-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var animator = CreatePrefabInstance(path, existingOverride, out var prefab);
+                body(prefab, animator.gameObject, animator);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        private Animator CreatePrefabInstance(string path, bool existingOverride, out GameObject prefab)
+        {
+            var original = Rig(true, 1f);
+            var avatar = original.avatar;
+            original.avatar = null;
+            prefab = PrefabUtility.SaveAsPrefabAsset(original.gameObject, path);
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+            generated.Add(instance);
+            var animator = instance.GetComponent<Animator>();
+            animator.avatar = avatar;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+            bones.Clear();
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            foreach (Bone id in Enum.GetValues(typeof(Bone)))
+                if (map.TryGetBone(id, out var bone)) bones[id] = bone;
+            if (existingOverride)
+            {
+                bones[Bone.LeftLowerArm].localRotation = Quaternion.Euler(0f, 0f, 18f);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(bones[Bone.LeftLowerArm]);
+            }
+            return animator;
+        }
+
+        private PoseSolution SolvePrefab(Animator animator, Landmark[] pose) =>
+            Solve(animator, pose, new Dictionary<Bone, Transform>(bones));
+
+        private static string PrefabJson(GameObject prefab) => EditorJsonUtility.ToJson(prefab.transform);
+
+        private static string[] OverrideKeys(GameObject instance)
+        {
+            var modifications = PrefabUtility.GetPropertyModifications(instance) ?? Array.Empty<PropertyModification>();
+            return modifications.Select(item =>
+                    (item.target ? item.target.name : "") + "|" + item.propertyPath + "|" + item.value + "|" +
+                    (item.objectReference ? item.objectReference.name : ""))
+                .OrderBy(item => item, StringComparer.Ordinal)
+                .ToArray();
         }
 
         [Test]
