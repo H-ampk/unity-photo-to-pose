@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -77,6 +79,8 @@ namespace PhotoToPose.Editor.Tests
         [SetUp]
         public void SetUp()
         {
+            UnityEditor.EditorPrefs.DeleteKey("com.h-ampk.photo-to-pose.editor.v1.python");
+            UnityEditor.EditorPrefs.DeleteKey("com.h-ampk.photo-to-pose.editor.v1.model");
             folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
                 "画像 test " + Guid.NewGuid().ToString("N"))).FullName;
             window = ScriptableObject.CreateInstance<PoseEditorWindow>();
@@ -338,6 +342,161 @@ namespace PhotoToPose.Editor.Tests
                 Assert.AreEqual("!", Root.Q<Label>("status-icon").text);
             }
             finally { Object.DestroyImmediate(avatar); }
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("   ")]
+        [TestCase("\t")]
+        public void BlankTestEstimatorScriptResolvesPackagePath(string scriptPath)
+        {
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = scriptPath;
+            Assert.IsTrue(TryValidateRuntimePaths(out var error), error);
+            Assert.IsNull(error);
+        }
+
+        [Test]
+        public void ExplicitMissingTestEstimatorScriptStillFails()
+        {
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = Path.Combine(folder, "missing estimate.py");
+            Assert.IsFalse(TryValidateRuntimePaths(out var error));
+            StringAssert.Contains("estimator script is missing", error);
+        }
+
+        [Test]
+        public void ExplicitExistingTestEstimatorScriptIsAccepted()
+        {
+            PrepareRuntimeFiles();
+            string stub = Path.Combine(folder, "window stub.py");
+            File.WriteAllText(stub, "print('ok')");
+            window.TestEstimatorScript = stub;
+            Assert.IsTrue(TryValidateRuntimePaths(out var error), error);
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator RedisplayResolvesBlankEstimatorScript()
+        {
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                window.Show();
+            else
+                window.CreateGUI();
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = "";
+            Assert.IsTrue(TryValidateRuntimePaths(out var before), before);
+            window.Close();
+            window = EditorWindow.GetWindow<PoseEditorWindow>();
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                window.Show();
+            else
+                window.CreateGUI();
+            yield return null;
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = "  ";
+            Assert.IsTrue(TryValidateRuntimePaths(out var after), after);
+            window.TestEstimatorScript = null;
+            Assert.IsTrue(TryValidateRuntimePaths(out after), after);
+            window.Close();
+        }
+
+        private void PrepareRuntimeFiles()
+        {
+            string python = Path.Combine(folder, "python.exe");
+            string model = Path.Combine(folder, "pose.task");
+            if (!File.Exists(python)) File.WriteAllBytes(python, new byte[] { 1 });
+            if (!File.Exists(model)) File.WriteAllBytes(model, new byte[] { 2 });
+            Root.Q<TextField>("python").value = python;
+            Root.Q<TextField>("model").value = model;
+        }
+
+        private bool TryValidateRuntimePaths(out string error)
+        {
+            var method = typeof(PoseEditorWindow).GetMethod("TryValidateRuntimePaths",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            var args = new object[] { null };
+            bool ok = (bool)method.Invoke(window, args);
+            error = (string)args[0];
+            return ok;
+        }
+
+        [Test]
+        public void DomainReloadEquivalentClearsTransientBusyState()
+        {
+            PrepareRuntimeFiles();
+            window.SelectImage(Photo());
+            SetWindowField("checking", true);
+            SetWindowField("estimating", true);
+            InvokeWindow("OnDisable");
+            SetWindowField("checking", true);
+            SetWindowField("estimating", true);
+            InvokeWindow("OnEnable");
+            window.CreateGUI();
+            PrepareRuntimeFiles();
+            window.SelectImage(Photo());
+            Assert.IsFalse(window.IsChecking);
+            Assert.IsFalse(window.IsEstimating);
+            Assert.IsNull(GetWindowField("checkRun"));
+            Assert.IsTrue(Root.Q<Button>("check").enabledSelf);
+            Assert.IsTrue(Root.Q<Button>("estimate").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("cancel").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("apply").enabledSelf);
+            Assert.IsFalse(Root.Q<Button>("reset").enabledSelf);
+        }
+
+        [Test]
+        public void ReenableRestoresEstimateApplyResetAndCheck()
+        {
+            go = new GameObject("Root");
+            var avatar = BuildHumanoid(go);
+            try
+            {
+                var animator = go.AddComponent<Animator>();
+                animator.avatar = avatar;
+                PrepareRuntimeFiles();
+                window.SelectAnimator(animator);
+                window.SelectImage(Photo());
+                InvokeWindow("OnDisable");
+                SetWindowField("checking", true);
+                InvokeWindow("OnEnable");
+                window.CreateGUI();
+                PrepareRuntimeFiles();
+                window.SelectAnimator(animator);
+                window.SelectImage(Photo());
+                Assert.IsFalse(window.IsChecking);
+                Assert.IsTrue(Root.Q<Button>("browse").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("clear").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("folder").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("check").enabledSelf);
+                Assert.IsTrue(Root.Q<Button>("estimate").enabledSelf);
+                Assert.IsFalse(Root.Q<Button>("cancel").enabledSelf);
+                Assert.IsFalse(Root.Q<Button>("apply").enabledSelf);
+            }
+            finally { Object.DestroyImmediate(avatar); }
+        }
+
+        private void SetWindowField(string name, object value)
+        {
+            var field = typeof(PoseEditorWindow).GetField(name,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, name);
+            field.SetValue(window, value);
+        }
+
+        private object GetWindowField(string name)
+        {
+            var field = typeof(PoseEditorWindow).GetField(name,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, name);
+            return field.GetValue(window);
+        }
+
+        private void InvokeWindow(string name)
+        {
+            var method = typeof(PoseEditorWindow).GetMethod(name,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(method, name);
+            method.Invoke(window, null);
         }
     }
 }

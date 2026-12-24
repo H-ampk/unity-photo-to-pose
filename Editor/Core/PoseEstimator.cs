@@ -183,10 +183,29 @@ namespace PhotoToPose.Editor
             return Path.Combine(package.resolvedPath, "Python~", "estimate_pose.py");
         }
 
+        internal static string ResolveEstimatorScript(string scriptPath)
+        {
+            return string.IsNullOrWhiteSpace(scriptPath) ? ResolveEstimatorScript() : scriptPath;
+        }
+
         internal static void CancelEstimate()
         {
             CancellationTokenSource run;
             lock (EstimateGate) run = activeRun;
+            try { run?.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        // Drop the current request so a late completion is STALE even if it also cancelled.
+        internal static void InvalidateEstimate()
+        {
+            CancellationTokenSource run;
+            lock (EstimateGate)
+            {
+                activeRequestId = ++nextRequestId;
+                run = activeRun;
+                activeRun = null;
+            }
             try { run?.Cancel(); }
             catch (ObjectDisposedException) { }
         }
@@ -214,7 +233,7 @@ namespace PhotoToPose.Editor
                 activeRun = linked;
             }
 
-            string script = scriptPath ?? ResolveEstimatorScript();
+            string script = ResolveEstimatorScript(scriptPath);
             var completion = new TaskCompletionSource<PoseEstimateResult>();
             _ = EstimateCore(requestId, pythonExecutable, script, imagePath, modelPath,
                 timeoutSeconds, linked, completion);

@@ -473,6 +473,164 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void CaptureReferenceRestDoesNotWriteTransforms()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var original));
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            var posed = Snapshot(animator);
+            var rotations = Rotations(animator);
+            Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out var rebuilt));
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+            foreach (var pair in rotations)
+                AssertRotation(pair.Key, pair.Value);
+            foreach (var id in bones.Keys)
+            {
+                Assert.IsTrue(original.TryGetBone(id, out var bone));
+                Assert.IsTrue(original.TryGetLocal(bone, out _, out var restLocal, out _));
+                Assert.IsTrue(rebuilt.TryGetLocal(bone, out _, out var rebuiltLocal, out _));
+                Assert.Less(Quaternion.Angle(restLocal, rebuiltLocal), .05f, bone.name);
+            }
+        }
+
+        [Test]
+        public void CaptureReferenceRestKeepsScenePrefabAndUndoClean()
+        {
+            var original = Rig(true, 1f);
+            var avatar = original.avatar;
+            original.avatar = null;
+            string path = "Assets/PoseRest-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var prefab = PrefabUtility.SaveAsPrefabAsset(original.gameObject, path);
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+                generated.Add(instance);
+                var animator = instance.GetComponent<Animator>();
+                animator.avatar = avatar;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+                Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var modifications = PrefabUtility.GetPropertyModifications(instance);
+                bool dirty = animator.gameObject.scene.isDirty;
+                int group = Undo.GetCurrentGroup();
+                Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out _));
+                CollectionAssert.AreEqual(posed, Snapshot(animator));
+                Assert.AreEqual(dirty, animator.gameObject.scene.isDirty);
+                Assert.AreEqual(group, Undo.GetCurrentGroup());
+                CollectionAssert.AreEqual(
+                    ModificationKeys(modifications),
+                    ModificationKeys(PrefabUtility.GetPropertyModifications(instance)));
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void ReapplyAfterCacheLossDoesNotAccumulateRotation()
+        {
+            var animator = Rig(true, 1.1f);
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rest, out var first));
+            Assert.IsTrue(PoseApplier.TryApply(animator, first));
+            var posed = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out var rebuilt));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rebuilt, out var second));
+            Assert.IsTrue(PoseApplier.TryApply(animator, second));
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+        }
+
+        [Test]
+        public void NonUniformScaleRebuildMatchesFirstCapture()
+        {
+            var animator = ScaledRig();
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var original));
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            var posed = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out var rebuilt));
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+            AssertRestWorldsMatch(original, rebuilt, animator);
+        }
+
+        [Test]
+        public void ReapplyAfterNonUniformRebuildKeepsHipsAndHead()
+        {
+            var animator = ScaledRig();
+            Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+            Assert.IsTrue(PoseRetargeter.TryCaptureRest(map, out var rest));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rest, out var first));
+            Assert.IsTrue(PoseApplier.TryApply(animator, first));
+            var hips = bones[Bone.Hips].localRotation;
+            var head = bones[Bone.Head].localRotation;
+            var posed = Snapshot(animator);
+            Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out var rebuilt));
+            Assert.IsTrue(PoseRetargeter.TrySolve(Data(RaisedLeftArm()), map, rebuilt, out var second));
+            Assert.IsTrue(PoseApplier.TryApply(animator, second));
+            Assert.Less(Quaternion.Angle(hips, bones[Bone.Hips].localRotation), .05f);
+            Assert.Less(Quaternion.Angle(head, bones[Bone.Head].localRotation), .05f);
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+        }
+
+        [Test]
+        public void NonUniformScaleUndoRedoAndReset()
+        {
+            var animator = ScaledRig();
+            var restHips = bones[Bone.Hips].localRotation;
+            var restHead = bones[Bone.Head].localRotation;
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            var posedHips = bones[Bone.Hips].localRotation;
+            Undo.PerformUndo();
+            Assert.Less(Quaternion.Angle(restHips, bones[Bone.Hips].localRotation), .05f);
+            Assert.Less(Quaternion.Angle(restHead, bones[Bone.Head].localRotation), .05f);
+            Undo.PerformRedo();
+            Assert.Less(Quaternion.Angle(posedHips, bones[Bone.Hips].localRotation), .05f);
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            Assert.Less(Quaternion.Angle(restHips, bones[Bone.Hips].localRotation), .05f);
+            Assert.Less(Quaternion.Angle(restHead, bones[Bone.Head].localRotation), .05f);
+        }
+
+        [Test]
+        public void NonUniformScaleCaptureKeepsScenePrefabAndUndoClean()
+        {
+            var original = ScaledRig();
+            var avatar = original.avatar;
+            original.avatar = null;
+            string path = "Assets/PoseRestScale-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var prefab = PrefabUtility.SaveAsPrefabAsset(original.gameObject, path);
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+                generated.Add(instance);
+                var animator = instance.GetComponent<Animator>();
+                animator.avatar = avatar;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+                Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var modifications = PrefabUtility.GetPropertyModifications(instance);
+                bool dirty = animator.gameObject.scene.isDirty;
+                int group = Undo.GetCurrentGroup();
+                Assert.IsTrue(PoseApplier.TryCaptureReferenceRest(animator, out _));
+                CollectionAssert.AreEqual(posed, Snapshot(animator));
+                Assert.AreEqual(dirty, animator.gameObject.scene.isDirty);
+                Assert.AreEqual(group, Undo.GetCurrentGroup());
+                CollectionAssert.AreEqual(
+                    ModificationKeys(modifications),
+                    ModificationKeys(PrefabUtility.GetPropertyModifications(instance)));
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void CaptureReferenceRestFailsWhenBaselineBoneIsMissing()
+        {
+            var animator = Rig(true, 1f);
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Object.DestroyImmediate(bones[Bone.LeftHand].gameObject);
+            Assert.IsFalse(PoseApplier.TryCaptureReferenceRest(animator, out _));
+        }
+
+        [Test]
         public void RejectsPreviewScene()
         {
             var preview = EditorSceneManager.NewPreviewScene();
@@ -519,9 +677,38 @@ namespace PhotoToPose.Editor.Tests
         private static void AssertRotation(Transform bone, Quaternion expected) =>
             Assert.Less(Quaternion.Angle(bone.localRotation, expected), .05f, bone.name);
 
+        private static string[] ModificationKeys(PropertyModification[] modifications)
+        {
+            if (modifications == null) return Array.Empty<string>();
+            return modifications.Select(item =>
+                (item.target ? item.target.name : "") + item.propertyPath + item.value).ToArray();
+        }
+
         private string[] Snapshot(Animator animator) =>
             animator.GetComponentsInChildren<Transform>(true)
                 .Select(t => t.name + t.localPosition + t.localRotation + t.localScale).ToArray();
+
+        private Animator ScaledRig()
+        {
+            var animator = Rig(true, 1f);
+            animator.transform.localScale = new Vector3(2f, 1f, 1f);
+            bones[Bone.Hips].localScale = new Vector3(1f, 1.5f, 1f);
+            bones[Bone.Hips].localRotation = Quaternion.Euler(0f, 0f, 45f);
+            bones[Bone.Spine].localRotation = Quaternion.Euler(20f, 15f, -10f);
+            bones[Bone.Chest].localScale = new Vector3(1.25f, 1f, .8f);
+            return animator;
+        }
+
+        private void AssertRestWorldsMatch(PoseRest expected, PoseRest actual, Animator animator)
+        {
+            foreach (var bone in animator.GetComponentsInChildren<Transform>(true))
+            {
+                Assert.IsTrue(expected.TryGetWorld(bone, out var expectedPos, out var expectedRot), bone.name);
+                Assert.IsTrue(actual.TryGetWorld(bone, out var actualPos, out var actualRot), bone.name);
+                Assert.Less(Vector3.Distance(expectedPos, actualPos), 1e-4f, bone.name);
+                Assert.Less(Quaternion.Angle(expectedRot, actualRot), .05f, bone.name);
+            }
+        }
 
         private Animator Rig(bool full, float scale)
         {

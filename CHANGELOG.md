@@ -10,3 +10,8 @@
 - Used live skipped-parent and unmapped-intermediate rotations when converting child locals, and replaced six-axis Foot fallback with a continuous rest-forward direction.
 - Added PythonRunner and PoseEstimator process execution for schema v2 inference without blocking the Editor.
 - Bounded PythonRunner output, closed process start and shutdown races, and discarded cancelled results before main-thread delivery.
+- Connected Estimate, Apply, Reset and Cancel in the Photo to Pose window, including overlay preview, Undo and per-avatar baselines.
+- Cancelled environment checks with the window, rebuilt applied rest poses without writing Transforms, and separated apply errors, image-state labels, undo status and partial landmark confidence.
+- Resolved a blank estimator script path to the packaged estimate_pose.py for validation and inference.
+- Cleared environment-check busy state after Domain Reload and kept later checks from being overwritten by stale completions.
+- Rebuilt rest-pose world positions from parent matrices so non-uniform scale and rotation stay consistent on re-Apply.

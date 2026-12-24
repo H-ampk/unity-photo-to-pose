@@ -63,6 +63,7 @@
                 <ui:Button name="apply" class="grow" text="Apply" />
                 <ui:Button name="reset" class="grow" text="Reset" />
             </ui:VisualElement>
+            <ui:Label name="apply-status" class="message muted" />
         </ui:VisualElement>
         <ui:Foldout class="section" name="settings" text="Settings" value="false">
             <ui:Label text="Python Executable" class="message" />

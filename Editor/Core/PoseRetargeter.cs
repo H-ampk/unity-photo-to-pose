@@ -46,7 +46,15 @@ namespace PhotoToPose.Editor
             { Bone.RightFoot, Bone.RightToes }
         };
 
-        internal static bool TryCaptureRest(BoneMap map, out PoseRest rest)
+        internal static bool TryCaptureRest(BoneMap map, out PoseRest rest) =>
+            TryCaptureRest(map, null, out rest);
+
+        // restLocals, when set, replaces live local rotations for those transforms.
+        // Worlds are then rebuilt in memory so Apply can recapture rest without writing bones.
+        internal static bool TryCaptureRest(
+            BoneMap map,
+            IReadOnlyDictionary<Transform, Quaternion> restLocals,
+            out PoseRest rest)
         {
             rest = null;
             if (map == null) return false;
@@ -69,17 +77,122 @@ namespace PhotoToPose.Editor
             var worlds = new Dictionary<Transform, Vector3>();
             var worldRots = new Dictionary<Transform, Quaternion>();
             var worldScales = new Dictionary<Transform, Vector3>();
-            foreach (var t in animator.GetComponentsInChildren<Transform>(true))
+            var hierarchy = animator.GetComponentsInChildren<Transform>(true);
+            var live = new HashSet<Transform>();
+            foreach (var t in hierarchy)
             {
+                if (!t) return false;
+                live.Add(t);
                 positions[t] = t.localPosition;
-                rotations[t] = t.localRotation;
                 scales[t] = t.localScale;
-                worlds[t] = t.position;
-                worldRots[t] = t.rotation;
-                worldScales[t] = t.lossyScale;
+                var rotation = t.localRotation;
+                if (restLocals != null && restLocals.TryGetValue(t, out var stored))
+                    rotation = stored;
+                if (restLocals != null && !Normalize(ref rotation)) return false;
+                rotations[t] = rotation;
             }
+
+            if (restLocals != null)
+            {
+                foreach (var pair in restLocals)
+                    if (!pair.Key || !live.Contains(pair.Key)) return false;
+                if (!TryRebuildWorlds(animator.transform, positions, rotations, scales,
+                    worlds, worldRots, worldScales))
+                    return false;
+            }
+            else
+            {
+                foreach (var t in hierarchy)
+                {
+                    worlds[t] = t.position;
+                    worldRots[t] = t.rotation;
+                    worldScales[t] = t.lossyScale;
+                }
+            }
+
             rest = new PoseRest(animator, mapped, positions, rotations, scales, worlds, worldRots, worldScales);
             return true;
+        }
+
+        private static bool TryRebuildWorlds(
+            Transform root,
+            Dictionary<Transform, Vector3> positions,
+            Dictionary<Transform, Quaternion> rotations,
+            Dictionary<Transform, Vector3> scales,
+            Dictionary<Transform, Vector3> worlds,
+            Dictionary<Transform, Quaternion> worldRots,
+            Dictionary<Transform, Vector3> worldScales)
+        {
+            if (!root) return false;
+            var ordered = new List<Transform>(positions.Keys);
+            ordered.Sort((a, b) => Depth(a).CompareTo(Depth(b)));
+            var matrices = new Dictionary<Transform, Matrix4x4>();
+            foreach (var t in ordered)
+            {
+                Matrix4x4 parentMatrix;
+                if (t.parent && positions.ContainsKey(t.parent))
+                {
+                    if (!matrices.TryGetValue(t.parent, out parentMatrix))
+                        return false;
+                }
+                else if (t.parent)
+                    parentMatrix = t.parent.localToWorldMatrix;
+                else
+                    parentMatrix = Matrix4x4.identity;
+
+                Quaternion parentRot;
+                if (t.parent && positions.ContainsKey(t.parent))
+                {
+                    if (!worldRots.TryGetValue(t.parent, out parentRot))
+                        return false;
+                }
+                else if (t.parent)
+                    parentRot = t.parent.rotation;
+                else
+                    parentRot = Quaternion.identity;
+
+                if (!TryComposeWorld(parentMatrix, parentRot, positions[t], rotations[t], scales[t],
+                    out var world, out var worldPos, out var worldRot, out var worldScale))
+                    return false;
+                matrices[t] = world;
+                worlds[t] = worldPos;
+                worldRots[t] = worldRot;
+                worldScales[t] = worldScale;
+            }
+            return worlds.ContainsKey(root);
+        }
+
+        private static bool TryComposeWorld(
+            Matrix4x4 parent,
+            Quaternion parentRotation,
+            Vector3 localPosition,
+            Quaternion localRotation,
+            Vector3 localScale,
+            out Matrix4x4 world,
+            out Vector3 position,
+            out Quaternion rotation,
+            out Vector3 scale)
+        {
+            if (!Normalize(ref parentRotation) || !Normalize(ref localRotation))
+            {
+                world = Matrix4x4.identity;
+                position = default;
+                rotation = Quaternion.identity;
+                scale = Vector3.one;
+                return false;
+            }
+            world = parent * Matrix4x4.TRS(localPosition, localRotation, localScale);
+            position = world.GetColumn(3);
+            rotation = parentRotation * localRotation;
+            scale = world.lossyScale;
+            return IsFinite(position) && Normalize(ref rotation) && IsFinite(scale);
+        }
+
+        private static int Depth(Transform bone)
+        {
+            int depth = 0;
+            for (var t = bone; t; t = t.parent) depth++;
+            return depth;
         }
 
         internal static bool TrySolve(PoseData pose, BoneMap map, PoseRest rest, out PoseSolution solution)
@@ -101,6 +214,7 @@ namespace PhotoToPose.Editor
 
             var solved = new Dictionary<Bone, Quaternion>();
             var skipped = new HashSet<Bone>();
+            var reasons = new Dictionary<Bone, PoseSkipReason>();
             var mapped = new HashSet<Transform>();
             foreach (var id in BoneMap.Required)
                 if (rest.TryGetBone(id, out var required)) mapped.Add(required);
@@ -120,19 +234,19 @@ namespace PhotoToPose.Editor
             {
                 if (!rest.TryGetBone(id, out var bone))
                 {
-                    skipped.Add(id);
+                    Skip(id, PoseSkipReason.MissingBone, skipped, reasons);
                     continue;
                 }
                 if (!TryTargetRotation(id, bone, points, usable, rest, locals, out var world))
                 {
-                    skipped.Add(id);
+                    Skip(id, ClassifySkip(id, usable), skipped, reasons);
                     KeepCurrent(bone, locals);
                     continue;
                 }
                 if (!TryParentWorld(bone, rest, locals, out _, out var parentWorld) ||
                     !TryLocal(parentWorld, world, out var local))
                 {
-                    skipped.Add(id);
+                    Skip(id, PoseSkipReason.SolveFailed, skipped, reasons);
                     KeepCurrent(bone, locals);
                     continue;
                 }
@@ -140,11 +254,74 @@ namespace PhotoToPose.Editor
                 solved[id] = local;
             }
 
-            skipped.Add(Bone.LeftHand);
-            skipped.Add(Bone.RightHand);
-            solution = new PoseSolution(solved, skipped, rest);
+            Skip(Bone.LeftHand, PoseSkipReason.Unsupported, skipped, reasons);
+            Skip(Bone.RightHand, PoseSkipReason.Unsupported, skipped, reasons);
+            solution = new PoseSolution(solved, skipped, reasons, rest);
             return solved.Count > 0;
         }
+
+        private static void Skip(
+            Bone id,
+            PoseSkipReason reason,
+            HashSet<Bone> skipped,
+            Dictionary<Bone, PoseSkipReason> reasons)
+        {
+            skipped.Add(id);
+            reasons[id] = reason;
+        }
+
+        private static PoseSkipReason ClassifySkip(Bone id, bool[] usable) =>
+            LandmarksReady(id, usable) ? PoseSkipReason.InvalidDirection : PoseSkipReason.LowConfidence;
+
+        private static bool LandmarksReady(Bone id, bool[] usable)
+        {
+            switch (id)
+            {
+                case Bone.Hips:
+                    return usable[11] && usable[12] && usable[23] && usable[24];
+                case Bone.Spine:
+                case Bone.Chest:
+                case Bone.UpperChest:
+                    return usable[11] && usable[12] && usable[23] && usable[24];
+                case Bone.Neck:
+                    return usable[11] && usable[12] && HeadLandmarksReady(usable);
+                case Bone.Head:
+                    return usable[0] && HeadLandmarksReady(usable);
+                case Bone.LeftShoulder:
+                    return usable[11] && usable[12];
+                case Bone.RightShoulder:
+                    return usable[11] && usable[12];
+                case Bone.LeftUpperArm:
+                    return usable[11] && usable[13];
+                case Bone.RightUpperArm:
+                    return usable[12] && usable[14];
+                case Bone.LeftLowerArm:
+                    return usable[13] && usable[15];
+                case Bone.RightLowerArm:
+                    return usable[14] && usable[16];
+                case Bone.LeftUpperLeg:
+                    return usable[23] && usable[25];
+                case Bone.RightUpperLeg:
+                    return usable[24] && usable[26];
+                case Bone.LeftLowerLeg:
+                    return usable[25] && usable[27];
+                case Bone.RightLowerLeg:
+                    return usable[26] && usable[28];
+                case Bone.LeftFoot:
+                    return usable[27] && usable[31];
+                case Bone.RightFoot:
+                    return usable[28] && usable[32];
+                case Bone.LeftToes:
+                    return usable[29] && usable[31];
+                case Bone.RightToes:
+                    return usable[30] && usable[32];
+                default:
+                    return false;
+            }
+        }
+
+        private static bool HeadLandmarksReady(bool[] usable) =>
+            (usable[7] && usable[8]) || (usable[2] && usable[5]);
 
         private static bool TryTargetRotation(Bone id, Transform bone, Vector3[] points, bool[] usable,
             PoseRest rest, Dictionary<Transform, Quaternion> locals, out Quaternion world)
@@ -423,24 +600,9 @@ namespace PhotoToPose.Editor
             if (chain.Count == 0 || chain[chain.Count - 1] != rest.Root) return false;
             chain.Reverse();
 
-            Vector3 scale;
             var root = rest.Root;
-            if (root.parent)
-            {
-                if (!rest.TryGetWorld(root.parent, out position, out rotation) ||
-                    !rest.TryGetWorldScale(root.parent, out scale))
-                {
-                    position = root.parent.position;
-                    rotation = root.parent.rotation;
-                    scale = root.parent.lossyScale;
-                }
-            }
-            else
-            {
-                position = Vector3.zero;
-                rotation = Quaternion.identity;
-                scale = Vector3.one;
-            }
+            var world = root.parent ? root.parent.localToWorldMatrix : Matrix4x4.identity;
+            rotation = root.parent ? root.parent.rotation : Quaternion.identity;
 
             foreach (var t in chain)
             {
@@ -457,10 +619,9 @@ namespace PhotoToPose.Editor
                     localRot = t.localRotation;
                     localScale = t.localScale;
                 }
-                position += rotation * Vector3.Scale(localPos, scale);
-                rotation *= localRot;
-                if (!IsFinite(position) || !Normalize(ref rotation)) return false;
-                scale = Vector3.Scale(scale, localScale);
+                if (!TryComposeWorld(world, rotation, localPos, localRot, localScale,
+                    out world, out position, out rotation, out _))
+                    return false;
             }
             return true;
         }

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 
@@ -218,6 +219,26 @@ namespace PhotoToPose.Editor.Tests
         [TestCase("1,\"errorCode\":\"NO_PERSON\"")]
         public void RejectsInvalidHeader(string value) =>
             Reject(Success().Replace(Version, "\"schemaVersion\":" + value));
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("   ")]
+        [TestCase("\t")]
+        public void BlankScriptPathResolvesPackageEstimator(string scriptPath)
+        {
+            string resolved = PoseEstimator.ResolveEstimatorScript(scriptPath);
+            Assert.AreEqual(PoseEstimator.ResolveEstimatorScript(), resolved);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(resolved));
+            Assert.IsTrue(File.Exists(resolved));
+            StringAssert.EndsWith("estimate_pose.py", resolved.Replace('\\', '/'));
+        }
+
+        [Test]
+        public void ExplicitScriptPathIsPreserved()
+        {
+            string custom = Path.Combine(Path.GetTempPath(), "custom estimate_pose.py");
+            Assert.AreEqual(custom, PoseEstimator.ResolveEstimatorScript(custom));
+        }
 
         [Test]
         public void RejectsIncompleteAndTrailingData()

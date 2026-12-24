@@ -42,6 +42,29 @@ namespace PhotoToPose.Editor
             return TryFind(animator, out _);
         }
 
+        // Capture the retargeting rest pose. After Apply, rebuild PoseRest in memory from
+        // the Reset baseline and the live hierarchy. Do not write Transforms, Undo, dirty
+        // the scene, or treat the Reset baseline as a PoseRest.
+        internal static bool TryCaptureReferenceRest(Animator animator, out PoseRest rest)
+        {
+            rest = null;
+            if (!IsMainThread()) return false;
+            if (!BoneMapper.TryMap(animator, out var map, out _)) return false;
+            Prune();
+            if (!TryFind(animator, out var baseline) || baseline.bones.Count == 0)
+                return PoseRetargeter.TryCaptureRest(map, out rest);
+
+            var restLocals = new Dictionary<Transform, Quaternion>(baseline.bones.Count);
+            foreach (var pair in baseline.bones)
+            {
+                if (!pair.Key || !BoneMapper.BelongsTo(animator.transform, pair.Key)) return false;
+                var rotation = pair.Value;
+                if (!PoseRetargeter.Normalize(ref rotation)) return false;
+                restLocals[pair.Key] = rotation;
+            }
+            return PoseRetargeter.TryCaptureRest(map, restLocals, out rest);
+        }
+
         internal static bool TryApply(Animator animator, PoseSolution solution)
         {
             if (!IsMainThread() || solution == null) return false;

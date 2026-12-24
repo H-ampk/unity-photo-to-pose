@@ -29,7 +29,7 @@ Apply 前の Reset、Reset の連続実行は何も変更しない。Apply を U
 
 ## ドメインリロード
 
-適用済みのボーン回転はシーン上に残る。ウィンドウを閉じても姿勢は維持する。Reset 基準は `SessionState` に `GlobalObjectId` で残し、同じ Editor セッションのドメインリロード後も Reset できるようにする。Unity がドメインリロードで Undo 履歴を消すため、リロード前の Apply / Reset を Undo で戻すことはできない。Editor を終了すると SessionState も消える。アバターやボーンが破棄されていれば古い参照は捨てる。
+適用済みのボーン回転はシーン上に残る。ウィンドウを閉じても姿勢は維持する。Reset 基準は `SessionState` に `GlobalObjectId` で残し、同じ Editor セッションのドメインリロード後も Reset できるようにする。環境確認中や推定中の実行フラグ、進捗、`CancellationTokenSource` はリロード後に持ち越さない。再有効化したウィンドウでは Estimate / Apply / Reset / Check を再び操作できる。Unity がドメインリロードで Undo 履歴を消すため、リロード前の Apply / Reset を Undo で戻すことはできない。Editor を終了すると SessionState も消える。アバターやボーンが破棄されていれば古い参照は捨てる。
 
 ## 呼び出し例
 
@@ -44,4 +44,6 @@ if (!BoneMapper.TryMap(animator, out var map, out _) ||
 PoseApplier.TryReset(animator);
 ```
 
-通常 UI の Apply / Reset ボタン接続は #14 の担当。
+通常 UI では、推論成功だけではアバターを変えず、Apply を押したときに `BoneMapper`、基準姿勢、`PoseRetargeter`、`PoseApplier` を順に呼ぶ。2回目以降の Apply は、適用済みアバターの初回基準を再利用して回転の累積を防ぐ。ウィンドウの `PoseRest` キャッシュが無いときは、Reset 用 Baseline のローカル回転と現在の階層から `PoseRest` をメモリ上で再構成する。この再構成は Transform を書かず、Undo、Prefab Override、Scene Dirty も変えない。未マップの中間ボーン、実親の回転とスケール、初期ボーン軸を含めてワールド姿勢を組み直す。安全に再構成できない場合は Apply を失敗させる。`PoseRest` は計算基準、Baseline は Reset 用の復元状態であり、互いに置き換えない。Reset はアバターごとの初回適用直前の姿勢へ戻し、画像を変えても基準が残っていれば使える。
+
+ドメインリロード後も、同じ Editor セッションなら Baseline は `SessionState` から戻る。ウィンドウが保持する `PoseRest` キャッシュは永続化しない。リロード後の再 Apply は Baseline から `PoseRest` を再構成する。Baseline を解決できない場合は再構成に失敗し、現行姿勢を新しい基準としては使わない。Editor 終了後の Baseline 永続化は行わない。
