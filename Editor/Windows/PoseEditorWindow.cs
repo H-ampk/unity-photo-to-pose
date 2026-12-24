@@ -779,7 +779,7 @@ namespace PhotoToPose.Editor
 
         private bool RuntimePathsReady() =>
             File.Exists(PythonPath()) && File.Exists(ModelPath()) &&
-            File.Exists(TestEstimatorScript ?? PoseEstimator.ResolveEstimatorScript());
+            File.Exists(EstimatorScriptPath());
 
         private bool InputsReady() =>
             texture && !string.IsNullOrEmpty(ImagePath) && File.Exists(ImagePath) &&
@@ -821,7 +821,7 @@ namespace PhotoToPose.Editor
                 error = DescribeEstimateError("MODEL_ERROR");
                 return false;
             }
-            string script = TestEstimatorScript ?? PoseEstimator.ResolveEstimatorScript();
+            string script = EstimatorScriptPath();
             if (string.IsNullOrEmpty(script) || !File.Exists(script))
             {
                 error = "The estimator script is missing from the package. Reinstall Photo to Pose and try again.";
@@ -830,6 +830,7 @@ namespace PhotoToPose.Editor
             return true;
         }
 
+        private string EstimatorScriptPath() => PoseEstimator.ResolveEstimatorScript(TestEstimatorScript);
         private string PythonPath() => Root.Q<TextField>("python")?.value?.Trim() ?? "";
         private string ModelPath() => Root.Q<TextField>("model")?.value?.Trim() ?? "";
 

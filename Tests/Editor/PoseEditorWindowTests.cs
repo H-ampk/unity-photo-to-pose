@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -340,6 +342,82 @@ namespace PhotoToPose.Editor.Tests
                 Assert.AreEqual("!", Root.Q<Label>("status-icon").text);
             }
             finally { Object.DestroyImmediate(avatar); }
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("   ")]
+        [TestCase("\t")]
+        public void BlankTestEstimatorScriptResolvesPackagePath(string scriptPath)
+        {
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = scriptPath;
+            Assert.IsTrue(TryValidateRuntimePaths(out var error), error);
+            Assert.IsNull(error);
+        }
+
+        [Test]
+        public void ExplicitMissingTestEstimatorScriptStillFails()
+        {
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = Path.Combine(folder, "missing estimate.py");
+            Assert.IsFalse(TryValidateRuntimePaths(out var error));
+            StringAssert.Contains("estimator script is missing", error);
+        }
+
+        [Test]
+        public void ExplicitExistingTestEstimatorScriptIsAccepted()
+        {
+            PrepareRuntimeFiles();
+            string stub = Path.Combine(folder, "window stub.py");
+            File.WriteAllText(stub, "print('ok')");
+            window.TestEstimatorScript = stub;
+            Assert.IsTrue(TryValidateRuntimePaths(out var error), error);
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator RedisplayResolvesBlankEstimatorScript()
+        {
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                window.Show();
+            else
+                window.CreateGUI();
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = "";
+            Assert.IsTrue(TryValidateRuntimePaths(out var before), before);
+            window.Close();
+            window = EditorWindow.GetWindow<PoseEditorWindow>();
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                window.Show();
+            else
+                window.CreateGUI();
+            yield return null;
+            PrepareRuntimeFiles();
+            window.TestEstimatorScript = "  ";
+            Assert.IsTrue(TryValidateRuntimePaths(out var after), after);
+            window.TestEstimatorScript = null;
+            Assert.IsTrue(TryValidateRuntimePaths(out after), after);
+            window.Close();
+        }
+
+        private void PrepareRuntimeFiles()
+        {
+            string python = Path.Combine(folder, "python.exe");
+            string model = Path.Combine(folder, "pose.task");
+            if (!File.Exists(python)) File.WriteAllBytes(python, new byte[] { 1 });
+            if (!File.Exists(model)) File.WriteAllBytes(model, new byte[] { 2 });
+            Root.Q<TextField>("python").value = python;
+            Root.Q<TextField>("model").value = model;
+        }
+
+        private bool TryValidateRuntimePaths(out string error)
+        {
+            var method = typeof(PoseEditorWindow).GetMethod("TryValidateRuntimePaths",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            var args = new object[] { null };
+            bool ok = (bool)method.Invoke(window, args);
+            error = (string)args[0];
+            return ok;
         }
     }
 }

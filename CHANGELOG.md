@@ -12,3 +12,4 @@
 - Bounded PythonRunner output, closed process start and shutdown races, and discarded cancelled results before main-thread delivery.
 - Connected Estimate, Apply, Reset and Cancel in the Photo to Pose window, including overlay preview, Undo and per-avatar baselines.
 - Cancelled environment checks with the window, rebuilt applied rest poses without writing Transforms, and separated apply errors, image-state labels, undo status and partial landmark confidence.
+- Resolved a blank estimator script path to the packaged estimate_pose.py for validation and inference.
