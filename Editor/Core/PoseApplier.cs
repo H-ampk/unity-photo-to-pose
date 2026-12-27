@@ -54,7 +54,8 @@ namespace PhotoToPose.Editor
             Prune();
             if (HasAmbiguousIdentity(animator)) return BaselineState.Unresolved;
             if (!TryFind(animator, out var baseline)) return BaselineState.Empty;
-            if (IsUnresolved(baseline)) return BaselineState.Unresolved;
+            if (IsUnresolved(baseline) || !CanRestoreOverrides(animator, baseline))
+                return BaselineState.Unresolved;
             if (baseline.appliedUnknown) return BaselineState.Legacy;
             if (HasConflict(animator)) return BaselineState.Conflict;
             return BaselineState.Active;
@@ -77,7 +78,8 @@ namespace PhotoToPose.Editor
             }
             if (!TryFind(animator, out var baseline))
                 return PoseRetargeter.TryCaptureRest(map, out rest);
-            if (IsUnresolved(baseline) || baseline.bones.Count == 0)
+            if (IsUnresolved(baseline) || baseline.bones.Count == 0 ||
+                !CanRestoreOverrides(animator, baseline))
             {
                 LastFailure = UnresolvedOverrideCode;
                 return false;
@@ -203,7 +205,7 @@ namespace PhotoToPose.Editor
         {
             if (!TryFind(animator, out var baseline) || !baseline.HasRecords) return false;
             RetryResolve(animator, baseline);
-            if (!IsUnresolved(baseline)) return false;
+            if (!IsUnresolved(baseline) && CanRestoreOverrides(animator, baseline)) return false;
             LastFailure = UnresolvedOverrideCode;
             return true;
         }
@@ -305,7 +307,7 @@ namespace PhotoToPose.Editor
                     LastFailure = LegacyAppliedUnknownCode;
                     return Fail(group, snapshot, previous);
                 }
-                if (!applying && TryFind(animator, out var restoreBaseline) &&
+                if (TryFind(animator, out var restoreBaseline) &&
                     !CanRestoreOverrides(animator, restoreBaseline))
                 {
                     LastFailure = UnresolvedOverrideCode;
@@ -369,6 +371,7 @@ namespace PhotoToPose.Editor
             if (TryFind(animator, out var baseline))
             {
                 if (IsUnresolved(baseline) || baseline.appliedUnknown) return false;
+                if (!CanRestoreOverrides(animator, baseline)) return false;
             }
             else
             {
@@ -391,7 +394,11 @@ namespace PhotoToPose.Editor
             foreach (var write in writes)
             {
                 if (!write.bone) return false;
-                if (baseline.bones.ContainsKey(write.bone)) continue;
+                if (baseline.bones.ContainsKey(write.bone))
+                {
+                    if (PrefabRoot(animator) && !CanRestoreBoneSources(write.bone)) return false;
+                    continue;
+                }
                 var current = write.bone.localRotation;
                 if (!PoseRetargeter.Normalize(ref current)) current = write.bone.localRotation;
                 baseline.bones[write.bone] = current;
