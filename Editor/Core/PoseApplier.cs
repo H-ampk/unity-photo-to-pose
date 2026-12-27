@@ -17,7 +17,7 @@ namespace PhotoToPose.Editor
         internal const string ResetUndoName = "Reset Pose";
         internal const string ConflictCode = "POSE_CONFLICT";
         private const string SessionKey = "PhotoToPose.PoseApplier.Baselines.v1";
-        private const float ConflictAngle = .05f;
+        private const double ConflictAngle = .05;
 
         // Parent-to-child. Hands and fingers are never written.
         private static readonly Bone[] Order =
@@ -129,7 +129,9 @@ namespace PhotoToPose.Editor
             foreach (var pair in baseline.applied)
             {
                 if (!pair.Key) continue;
-                if (Quaternion.Angle(pair.Key.localRotation, pair.Value) <= ConflictAngle) continue;
+                if (TryRotationDelta(pair.Key.localRotation, pair.Value, out var delta) &&
+                    delta <= ConflictAngle)
+                    continue;
                 names.Add(pair.Key.name);
             }
             if (names.Count == 0) return false;
@@ -324,6 +326,45 @@ namespace PhotoToPose.Editor
                     restored.Add(CloneModification(item));
             }
             PrefabUtility.SetPropertyModifications(root, restored.ToArray());
+            return true;
+        }
+
+        // Conflict uses a double-precision relative quaternion and atan2 so sub-0.16 degree
+        // edits are visible. Quaternion.Angle collapses those differences to zero in Unity 2022.3.
+        private static bool TryRotationDelta(Quaternion current, Quaternion applied, out double degrees)
+        {
+            degrees = 0;
+            if (!TryNormalize(current, out var ax, out var ay, out var az, out var aw) ||
+                !TryNormalize(applied, out var bx, out var by, out var bz, out var bw))
+                return false;
+
+            double rw = aw * bw + ax * bx + ay * by + az * bz;
+            double rx = aw * bx - ax * bw - ay * bz + az * by;
+            double ry = aw * by + ax * bz - ay * bw - az * bx;
+            double rz = aw * bz - ax * by + ay * bx - az * bw;
+            if (rw < 0)
+            {
+                rw = -rw;
+                rx = -rx;
+                ry = -ry;
+                rz = -rz;
+            }
+
+            degrees = 2.0 * Math.Atan2(Math.Sqrt(rx * rx + ry * ry + rz * rz), rw) * (180.0 / Math.PI);
+            return !double.IsNaN(degrees) && !double.IsInfinity(degrees);
+        }
+
+        private static bool TryNormalize(Quaternion value, out double x, out double y, out double z, out double w)
+        {
+            x = y = z = w = 0;
+            if (!PoseRetargeter.IsFinite(value)) return false;
+            double mag = Math.Sqrt((double)value.x * value.x + (double)value.y * value.y +
+                (double)value.z * value.z + (double)value.w * value.w);
+            if (double.IsNaN(mag) || double.IsInfinity(mag) || mag < 1e-12) return false;
+            x = value.x / mag;
+            y = value.y / mag;
+            z = value.z / mag;
+            w = value.w / mag;
             return true;
         }
 
