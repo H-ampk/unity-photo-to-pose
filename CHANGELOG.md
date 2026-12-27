@@ -20,3 +20,5 @@
 - Detected manual rotation conflicts at the 0.05 degree threshold without relying on Quaternion.Angle.
 - Preserved unresolved Prefab override records across SessionState reload, SyncPayload, and Undo / Redo so Reset cannot treat a broken reference as an empty override list.
 - Kept per-avatar baselines when a bone or override reference cannot be resolved, and retried those saved references before Apply or Reset.
+- Tracked living avatars across GlobalObjectId changes so a scene save or move cannot replace an existing baseline with the applied pose.
+- Distinguished legacy avatar-wide SessionState overrides from per-bone records, and restored only each bone's rotation and Euler hint overrides after references recovered.
