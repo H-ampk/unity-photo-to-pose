@@ -421,6 +421,37 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void UnresolvedOverrideMessageIsDistinctFromConflictAndConfidence()
+        {
+            string unresolved = PoseEditorWindow.DescribeUnresolvedOverrides();
+            Assert.AreEqual(
+                "Unable to restore the original prefab overrides. " +
+                "The saved reference could not be resolved. No changes were made.",
+                unresolved);
+            StringAssert.DoesNotContain("Low confidence", unresolved);
+            StringAssert.DoesNotContain("edited after Apply", unresolved);
+            StringAssert.Contains("confidence is too low", PoseEditorWindow.DescribeApplyError("LOW_CONFIDENCE"));
+            StringAssert.Contains("edited after Apply", PoseEditorWindow.DescribeConflict("Head"));
+            Assert.AreEqual(unresolved, PoseEditorWindow.DescribeApplyError("OVERRIDE_UNRESOLVED"));
+        }
+
+        [Test]
+        public void LegacyAppliedUnknownMessageIsDistinctFromConflictAndUnresolved()
+        {
+            string legacy = PoseEditorWindow.DescribeLegacyAppliedUnknown();
+            Assert.AreEqual(
+                "This pose was applied using an older version. " +
+                "The original applied rotation data is unavailable. " +
+                "Apply and Reset have been blocked to protect " +
+                "your existing edits. No changes were made.",
+                legacy);
+            StringAssert.DoesNotContain("edited after Apply", legacy);
+            StringAssert.DoesNotContain("saved reference could not be resolved", legacy);
+            Assert.AreEqual(legacy, PoseEditorWindow.DescribeApplyError("LEGACY_APPLIED_UNKNOWN"));
+            StringAssert.Contains("edited after Apply", PoseEditorWindow.DescribeConflict("Head"));
+        }
+
+        [Test]
         public void DomainReloadEquivalentClearsTransientBusyState()
         {
             PrepareRuntimeFiles();
