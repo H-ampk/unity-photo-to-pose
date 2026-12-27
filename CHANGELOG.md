@@ -16,3 +16,5 @@
 - Cleared environment-check busy state after Domain Reload and kept later checks from being overwritten by stale completions.
 - Rebuilt rest-pose world positions from parent matrices so non-uniform scale and rotation stay consistent on re-Apply.
 - Restored Prefab overrides added by Apply when Reset returns the pose, kept existing overrides, and refused to overwrite bones edited after Apply.
+- Captured each bone's Prefab overrides immediately before that bone's first write, so a later Apply cannot drop a manual override on a previously skipped bone.
+- Detected manual rotation conflicts at the 0.05 degree threshold without relying on Quaternion.Angle.
