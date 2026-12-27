@@ -24,3 +24,4 @@
 - Distinguished legacy avatar-wide SessionState overrides from per-bone records, and restored only each bone's rotation and Euler hint overrides after references recovered.
 - Allowed Apply and Reset on Humanoid bones that were added to a Prefab instance, while still blocking unresolved Prefab source bones.
 - Blocked Apply and Reset for legacy SessionState records that do not contain the last applied rotations, without treating the original baseline as a manual edit conflict.
+- Blocked re-Apply when a recorded Prefab bone loses its source after the first Apply, including empty override records.

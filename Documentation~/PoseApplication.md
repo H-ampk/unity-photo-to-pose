@@ -15,6 +15,8 @@
 
 Prefab インスタンスへ後から追加した GameObject、およびその配下の Transform は、対応する Prefab 原本が無い。これらが Humanoid の適用対象ボーンでも、回転 Baseline は通常どおり保存し、Override は正常な空記録として保持する。Apply と Reset は続行し、Reset は初回書き込み直前の回転へ戻す。追加 GameObject 自体は削除せず、その Override も壊さない。対応する原本がある通常の Prefab ボーンで参照を解決できない場合は、追加ボーンとは区別して Unresolved として保護し、安全に復元できなければ書き込み前に中止する。`AddSources` の結果が空という理由だけでは、すべてを正常扱いしない。判定には `PrefabUtility.GetCorrespondingObjectFromSource`、`GetCorrespondingObjectFromOriginalSource`、`IsAddedGameObjectOverride`、`GetPrefabInstanceStatus` を使う。Prefab に属さない通常の Transform は、従来どおり Prefab Override なしとして扱う。
 
+初回 Apply のあとでも、記録済みの通常 Prefab ボーンについて原本参照を再確認する。Override 記録が空でも、この確認は省略しない。原本が一時的に失われ、Animator とシーン上のボーンが残っている場合は、再 Apply と Reset を書き込み前に中止する。このとき新しい Baseline は取得せず、Transform、Prefab Override、最終適用回転、既存の Undo 履歴も変えない。参照が戻れば、既存の再解決処理のあとで再 Apply と Reset を続行する。
+
 ## Baseline の状態
 
 アバターごとの Baseline は、次の状態を区別する。Conflict は Active な記録に対する操作時の判定として扱う。
@@ -23,19 +25,19 @@ Prefab インスタンスへ後から追加した GameObject、およびその�
 |---|---|
 |Empty|初回 Apply 前。復元記録はない|
 |Active|有効な Baseline があり、ボーンと Override の参照をすべて解決できる|
-|Unresolved|復元記録はあるが、ボーンまたは Override の参照を解決できない|
+|Unresolved|復元記録はあるが、ボーン、Override、または通常 Prefab ボーンの原本参照を解決できない|
 |Legacy|旧形式の記録があり、最終適用回転が不明|
 |Conflict|ツールの最終適用後に、対象ボーンの手動編集がある|
 
 Empty では Apply が新しい Baseline を取得できる。Reset は何もしない。Active では再 Apply が初回 Baseline を再利用し、Reset が初回適用直前へ戻す。Unresolved では Apply、再 Apply、Reset、`PoseRest` の再取得を行わない。現在姿勢から新しい Baseline や `PoseRest` を作らない。Legacy でも Apply、再 Apply、Reset、`PoseRest` の再取得を行わない。初期回転や現在回転を最終適用回転として代用しない。Conflict では再 Apply と Reset を中止し、手動編集を残す。Legacy は Conflict とは別の状態として扱う。
 
-初回 Apply は Empty から Active へ進む。再 Apply は Active のまま、未記録ボーンだけを追加する。Reset が成功すると Empty に戻る。Apply / Reset の Undo は直前の状態へ戻し、Redo は操作後の状態へ進む。手動編集は Active を Conflict 判定にする。ボーン参照切れ、Override 参照切れ、またはその両方は Unresolved にする。参照がすべて戻れば Active に戻り、そのあとで Conflict 判定を行う。一部だけ戻った場合は Unresolved のままにする。例外時は操作前の Baseline、姿勢、Override へ戻す。
+初回 Apply は Empty から Active へ進む。再 Apply は Active のまま、未記録ボーンだけを追加する。Reset が成功すると Empty に戻る。Apply / Reset の Undo は直前の状態へ戻し、Redo は操作後の状態へ進む。手動編集は Active を Conflict 判定にする。ボーン参照切れ、Override 参照切れ、通常 Prefab ボーンの原本参照切れ、またはそれらの組み合わせは Unresolved にする。参照がすべて戻れば Active に戻り、そのあとで Conflict 判定を行う。一部だけ戻った場合は Unresolved のままにする。例外時は操作前の Baseline、姿勢、Override へ戻す。
 
 ## 参照切れと復旧
 
 ボーン参照を1本でも解決できない場合も、アバターの識別情報、未解決ボーンの参照 ID、解決できたボーンの回転、元の Override 記録を保持する。`SyncPayload` や SessionState の再読み込みで未解決記録を空の Baseline や Empty にしない。同名オブジェクトへの付け替えや、別アバターへの再接続はしない。解決には保存済みの `GlobalObjectId` を使い、対象アバターに属する参照だけを受け入れる。
 
-Apply と Reset の事前確認では、未解決のボーン参照と Override 参照の再解決を試みる。ドメインリロードや Undo / Redo を復旧条件にしない。全参照が戻った場合だけ処理を続け、1件でも残っていれば書き込み前に中止する。部分的な復元はしない。参照復旧後も手動編集の競合チェックを行う。対象外アバターの Apply と Reset は継続できる。
+Apply と Reset の事前確認では、未解決のボーン参照と Override 参照の再解決を試みる。あわせて、記録済みの通常 Prefab ボーンに対応する原本があるかを確認する。空の Override 記録でも、この原本確認は省略しない。ドメインリロードや Undo / Redo を復旧条件にしない。全参照が戻った場合だけ処理を続け、1件でも残っていれば書き込み前に中止する。部分的な復元はしない。参照復旧後も手動編集の競合チェックを行う。対象外アバターの Apply と Reset は継続できる。
 
 参照切れの明示的な破棄操作は、今回の UI には置かない。記録を捨てる場合は、別途の破棄手段が必要になる。
 
@@ -71,7 +73,7 @@ Apply 前の Reset、Reset の連続実行は何も変更しない。Apply を U
 
 Apply 後に、ツールが書いたボーンの現在回転が最終適用値と 0.05 度を超えて違う場合は競合とする。判定は `Quaternion.Angle` を使わず、正規化した相対 Quaternion と `atan2` を double 精度で計算する。`q` と `-q` は同じ回転として扱う。NaN、Infinity、ゼロ Quaternion など不正な値は競合なしにしない。再 Apply と Reset はその編集を黙って上書きせず、何も変更しない。手や BlendShape など対象外の編集は競合にしない。競合したボーン名を表示し、ユーザーが Undo するか適用値へ戻すまで Reset 用の記録を残す。
 
-SessionState から戻したボーン、Override の `target`、または必要な `objectReference` を解決できない場合は、専用の失敗として扱う。表示は `Unable to restore the original prefab overrides. The saved reference could not be resolved. No changes were made.` とする。この失敗では Transform、Prefab Override、Baseline を変更しない。参照切れの状態は `SyncPayload`、SessionState の再読み込み、無関係な Undo / Redo のあとも残す。Apply と Reset の直前にも保存済み参照の再解決を試み、すべて戻った場合だけ続行する。
+SessionState から戻したボーン、Override の `target`、必要な `objectReference`、または記録済みの通常 Prefab ボーンの原本を解決できない場合は、専用の失敗として扱う。表示は `Unable to restore the original prefab overrides. The saved reference could not be resolved. No changes were made.` とする。この失敗では Transform、Prefab Override、Baseline を変更しない。参照切れの状態は `SyncPayload`、SessionState の再読み込み、無関係な Undo / Redo のあとも残す。Apply と Reset の直前にも保存済み参照の再解決を試み、すべて戻った場合だけ続行する。
 
 旧形式で最終適用回転が不明な場合も、専用の失敗として扱う。手動編集の競合や参照切れとは別の表示にする。この失敗でも Transform、Prefab Override、Baseline を変更しない。
 
@@ -94,4 +96,4 @@ PoseApplier.TryReset(animator);
 
 通常 UI では、推論成功だけではアバターを変えず、Apply を押したときに `BoneMapper`、基準姿勢、`PoseRetargeter`、`PoseApplier` を順に呼ぶ。2回目以降の Apply は、適用済みアバターの初回基準を再利用して回転の累積を防ぐ。ウィンドウの `PoseRest` キャッシュが無いときは、Reset 用 Baseline のローカル回転と現在の階層から `PoseRest` をメモリ上で再構成する。この再構成は Transform を書かず、Undo、Prefab Override、Scene Dirty も変えない。未マップの中間ボーン、実親の回転とスケール、初期ボーン軸を含めてワールド姿勢を組み直す。安全に再構成できない場合は Apply を失敗させる。`PoseRest` は計算基準、Baseline は Reset 用の復元状態であり、互いに置き換えない。Reset はアバターごとの初回適用直前の姿勢へ戻し、画像を変えても基準が残っていれば使える。
 
-ドメインリロード後も、同じ Editor セッションなら Baseline は `SessionState` から戻る。ウィンドウが保持する `PoseRest` キャッシュは永続化しない。リロード後の再 Apply は Baseline から `PoseRest` を再構成する。ボーン参照または Override 参照を解決できない場合は Baseline を残し、Unresolved として Apply と Reset を止める。現行姿勢を新しい基準としては使わない。参照が戻れば元の Baseline を使い、そのあとで手動編集の競合を確認する。生存中アバターの `GlobalObjectId` が変わった場合は、同一オブジェクトだと確認できたときだけ識別情報を更新する。旧形式のアバター全体記録は、参照復旧後も対象ボーンの回転 Override だけへ絞り込む。最終適用回転が無い旧形式では、Apply と Reset を止め、既存の Baseline を維持する。Prefab インスタンスへ追加したボーンは、原本 Override が無い正常な記録として SessionState にも残す。ポーズ適用中のパッケージ更新は避け、更新前に Reset する。Editor 終了後の Baseline 永続化は行わない。SessionState は Editor を終了すると消える。
+ドメインリロード後も、同じ Editor セッションなら Baseline は `SessionState` から戻る。ウィンドウが保持する `PoseRest` キャッシュは永続化しない。リロード後の再 Apply は Baseline から `PoseRest` を再構成する。ボーン参照、Override 参照、または通常 Prefab ボーンの原本参照を解決できない場合は Baseline を残し、Unresolved として Apply と Reset を止める。現行姿勢を新しい基準としては使わない。参照が戻れば元の Baseline を使い、そのあとで手動編集の競合を確認する。生存中アバターの `GlobalObjectId` が変わった場合は、同一オブジェクトだと確認できたときだけ識別情報を更新する。旧形式のアバター全体記録は、参照復旧後も対象ボーンの回転 Override だけへ絞り込む。最終適用回転が無い旧形式では、Apply と Reset を止め、既存の Baseline を維持する。Prefab インスタンスへ追加したボーンは、原本 Override が無い正常な記録として SessionState にも残す。ポーズ適用中のパッケージ更新は避け、更新前に Reset する。Editor 終了後の Baseline 永続化は行わない。SessionState は Editor を終了すると消える。
