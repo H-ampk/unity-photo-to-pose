@@ -13,6 +13,8 @@
 
 ボーンごとの Override 記録は、`m_LocalRotation` と `m_LocalEulerAnglesHint` の各プロパティについて、有無、値、参照を保持する。状態は未取得、取得済みで Override なし、取得済みで Override あり、取得済みだが参照解決に失敗、を区別する。Override が無かった状態も空の記録として残し、参照解決の失敗は参照切れの状態として保持する。再 Apply では記録済みボーンの Override 基準を上書きしない。参照切れがあるアバターでは Apply と Reset を中止し、Baseline も既存 Override も変更しない。対象外アバターの Apply と Reset は継続できる。Reset は各ボーンを、そのボーンへ初めて書いた直前の回転と Override へ戻し、対象外プロパティと後から付いた無関係な Override は現在の状態を残す。一括 Revert は使わない。Prefab 原本には書かない。参照を解決できない記録がある場合は、書き込み前に Reset を失敗させる。
 
+Prefab インスタンスへ後から追加した GameObject、およびその配下の Transform は、対応する Prefab 原本が無い。これらが Humanoid の適用対象ボーンでも、回転 Baseline は通常どおり保存し、Override は正常な空記録として保持する。Apply と Reset は続行し、Reset は初回書き込み直前の回転へ戻す。追加 GameObject 自体は削除せず、その Override も壊さない。対応する原本がある通常の Prefab ボーンで参照を解決できない場合は、追加ボーンとは区別して Unresolved として保護し、安全に復元できなければ書き込み前に中止する。`AddSources` の結果が空という理由だけでは、すべてを正常扱いしない。判定には `PrefabUtility.GetCorrespondingObjectFromSource`、`GetCorrespondingObjectFromOriginalSource`、`IsAddedGameObjectOverride`、`GetPrefabInstanceStatus` を使う。Prefab に属さない通常の Transform は、従来どおり Prefab Override なしとして扱う。
+
 ## Baseline の状態
 
 アバターごとの Baseline は、次の状態を区別する。Conflict は Active な記録に対する操作時の判定として扱う。
@@ -85,4 +87,4 @@ PoseApplier.TryReset(animator);
 
 通常 UI では、推論成功だけではアバターを変えず、Apply を押したときに `BoneMapper`、基準姿勢、`PoseRetargeter`、`PoseApplier` を順に呼ぶ。2回目以降の Apply は、適用済みアバターの初回基準を再利用して回転の累積を防ぐ。ウィンドウの `PoseRest` キャッシュが無いときは、Reset 用 Baseline のローカル回転と現在の階層から `PoseRest` をメモリ上で再構成する。この再構成は Transform を書かず、Undo、Prefab Override、Scene Dirty も変えない。未マップの中間ボーン、実親の回転とスケール、初期ボーン軸を含めてワールド姿勢を組み直す。安全に再構成できない場合は Apply を失敗させる。`PoseRest` は計算基準、Baseline は Reset 用の復元状態であり、互いに置き換えない。Reset はアバターごとの初回適用直前の姿勢へ戻し、画像を変えても基準が残っていれば使える。
 
-ドメインリロード後も、同じ Editor セッションなら Baseline は `SessionState` から戻る。ウィンドウが保持する `PoseRest` キャッシュは永続化しない。リロード後の再 Apply は Baseline から `PoseRest` を再構成する。ボーン参照または Override 参照を解決できない場合は Baseline を残し、Unresolved として Apply と Reset を止める。現行姿勢を新しい基準としては使わない。参照が戻れば元の Baseline を使い、そのあとで手動編集の競合を確認する。生存中アバターの `GlobalObjectId` が変わった場合は、同一オブジェクトだと確認できたときだけ識別情報を更新する。旧形式のアバター全体記録は、参照復旧後も対象ボーンの回転 Override だけへ絞り込む。Editor 終了後の Baseline 永続化は行わない。
+ドメインリロード後も、同じ Editor セッションなら Baseline は `SessionState` から戻る。ウィンドウが保持する `PoseRest` キャッシュは永続化しない。リロード後の再 Apply は Baseline から `PoseRest` を再構成する。ボーン参照または Override 参照を解決できない場合は Baseline を残し、Unresolved として Apply と Reset を止める。現行姿勢を新しい基準としては使わない。参照が戻れば元の Baseline を使い、そのあとで手動編集の競合を確認する。生存中アバターの `GlobalObjectId` が変わった場合は、同一オブジェクトだと確認できたときだけ識別情報を更新する。旧形式のアバター全体記録は、参照復旧後も対象ボーンの回転 Override だけへ絞り込む。Prefab インスタンスへ追加したボーンは、原本 Override が無い正常な記録として SessionState にも残す。Editor 終了後の Baseline 永続化は行わない。

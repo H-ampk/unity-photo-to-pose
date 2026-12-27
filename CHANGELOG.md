@@ -22,3 +22,4 @@
 - Kept per-avatar baselines when a bone or override reference cannot be resolved, and retried those saved references before Apply or Reset.
 - Tracked living avatars across GlobalObjectId changes so a scene save or move cannot replace an existing baseline with the applied pose.
 - Distinguished legacy avatar-wide SessionState overrides from per-bone records, and restored only each bone's rotation and Euler hint overrides after references recovered.
+- Allowed Apply and Reset on Humanoid bones that were added to a Prefab instance, while still blocking unresolved Prefab source bones.
