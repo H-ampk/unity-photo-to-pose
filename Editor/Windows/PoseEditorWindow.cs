@@ -530,7 +530,11 @@ namespace PhotoToPose.Editor
             }
             if (!TryGetRest(target, map, out var rest))
             {
-                ShowApplyStatus(DescribeApplyError("REST_FAILED"), true);
+                ShowApplyStatus(
+                    PoseApplier.LastFailure == PoseApplier.UnresolvedOverrideCode
+                        ? DescribeUnresolvedOverrides()
+                        : DescribeApplyError("REST_FAILED"),
+                    true);
                 RefreshControls();
                 return;
             }

@@ -48,17 +48,32 @@ namespace PhotoToPose.Editor
             return TryFind(animator, out _);
         }
 
+        internal static BaselineState GetState(Animator animator)
+        {
+            Prune();
+            if (!TryFind(animator, out var baseline)) return BaselineState.Empty;
+            if (IsUnresolved(baseline)) return BaselineState.Unresolved;
+            if (HasConflict(animator)) return BaselineState.Conflict;
+            return BaselineState.Active;
+        }
+
         // Capture the retargeting rest pose. After Apply, rebuild PoseRest in memory from
         // the Reset baseline and the live hierarchy. Do not write Transforms, Undo, dirty
         // the scene, or treat the Reset baseline as a PoseRest.
         internal static bool TryCaptureReferenceRest(Animator animator, out PoseRest rest)
         {
             rest = null;
+            LastFailure = null;
             if (!IsMainThread()) return false;
             if (!BoneMapper.TryMap(animator, out var map, out _)) return false;
             Prune();
-            if (!TryFind(animator, out var baseline) || baseline.bones.Count == 0)
+            if (!TryFind(animator, out var baseline))
                 return PoseRetargeter.TryCaptureRest(map, out rest);
+            if (IsUnresolved(baseline) || baseline.bones.Count == 0)
+            {
+                LastFailure = UnresolvedOverrideCode;
+                return false;
+            }
 
             var restLocals = new Dictionary<Transform, Quaternion>(baseline.bones.Count);
             foreach (var pair in baseline.bones)
@@ -79,7 +94,7 @@ namespace PhotoToPose.Editor
             if (!BoneMapper.TryMap(animator, out var map, out _)) return false;
             if (!solution.Matches(animator, map)) return false;
             if (!TryCollect(map, solution, out var writes) || writes.Count == 0) return false;
-            if (HasUnresolvedOverrides(animator)) return false;
+            if (HasUnresolvedReferences(animator)) return false;
             if (HasConflict(animator)) return false;
             return Commit(animator, writes, ApplyUndoName, true);
         }
@@ -90,9 +105,10 @@ namespace PhotoToPose.Editor
             LastFailure = null;
             if (!IsMainThread()) return false;
             Prune();
-            if (!BoneMapper.TryMap(animator, out var map, out _)) return false;
-            if (!TryFind(animator, out var baseline) || baseline.bones.Count == 0) return false;
-            if (HasUnresolvedOverrides(animator)) return false;
+            if (!TryFind(animator, out var baseline) || !baseline.HasRecords) return false;
+            if (HasUnresolvedReferences(animator)) return false;
+            if (!BoneMapper.TryMap(animator, out _, out _)) return false;
+            if (baseline.bones.Count == 0) return false;
             if (HasConflict(animator)) return false;
 
             var writes = new List<Write>(baseline.bones.Count);
@@ -131,12 +147,20 @@ namespace PhotoToPose.Editor
             Persist();
         }
 
-        private static bool HasUnresolvedOverrides(Animator animator)
+        private static bool HasUnresolvedReferences(Animator animator)
         {
-            if (!TryFind(animator, out var baseline) || baseline.bones.Count == 0) return false;
-            if (!HasBrokenOverrideReferences(baseline)) return false;
+            if (!TryFind(animator, out var baseline) || !baseline.HasRecords) return false;
+            RetryResolve(animator, baseline);
+            if (!IsUnresolved(baseline)) return false;
             LastFailure = UnresolvedOverrideCode;
             return true;
+        }
+
+        private static bool IsUnresolved(Baseline baseline)
+        {
+            if (baseline == null || !baseline.HasRecords) return false;
+            if (baseline.unresolvedBones.Count > 0) return true;
+            return HasBrokenOverrideReferences(baseline);
         }
 
         private static bool HasBrokenOverrideReferences(Baseline baseline)
@@ -147,12 +171,18 @@ namespace PhotoToPose.Editor
                 foreach (var item in captured)
                     if (item == null || !item.target) return true;
             }
+            foreach (var pending in baseline.unresolvedBones)
+            {
+                if (pending?.overrides == null) return true;
+                if (pending.overrides.State != BoneOverrideState.Captured) return true;
+            }
             return false;
         }
 
         private static bool HasConflict(Animator animator)
         {
             if (!TryFind(animator, out var baseline) || baseline.applied.Count == 0) return false;
+            if (IsUnresolved(baseline)) return false;
             var names = new List<string>();
             foreach (var pair in baseline.applied)
             {
@@ -204,6 +234,11 @@ namespace PhotoToPose.Editor
             try
             {
                 if (!applying && !TryFind(animator, out _)) return Fail(group, snapshot, previous);
+                if (TryFind(animator, out var live) && IsUnresolved(live))
+                {
+                    LastFailure = UnresolvedOverrideCode;
+                    return Fail(group, snapshot, previous);
+                }
                 if (!applying && TryFind(animator, out var restoreBaseline) &&
                     !CanRestoreOverrides(animator, restoreBaseline))
                 {
@@ -265,7 +300,11 @@ namespace PhotoToPose.Editor
 
         private static bool CaptureMissing(Animator animator, List<Write> writes)
         {
-            if (!TryFind(animator, out var baseline))
+            if (TryFind(animator, out var baseline))
+            {
+                if (IsUnresolved(baseline)) return false;
+            }
+            else
             {
                 baseline = new Baseline
                 {
@@ -309,7 +348,7 @@ namespace PhotoToPose.Editor
             var root = PrefabRoot(animator);
             if (!root)
             {
-                baseline.boneOverrides[bone] = BoneOverrideRecord.Captured(Array.Empty<PropertyModification>());
+                baseline.boneOverrides[bone] = CapturedRecord(Array.Empty<PropertyModification>());
                 return string.IsNullOrEmpty(baseline.prefabRootId);
             }
 
@@ -324,12 +363,20 @@ namespace PhotoToPose.Editor
                 if (item.target == null) return false;
                 captured.Add(CloneModification(item));
             }
-            baseline.boneOverrides[bone] = BoneOverrideRecord.Captured(captured.ToArray());
+            baseline.boneOverrides[bone] = CapturedRecord(captured.ToArray());
             return true;
+        }
+
+        private static BoneOverrideRecord CapturedRecord(PropertyModification[] modifications)
+        {
+            var record = BoneOverrideRecord.Captured(modifications);
+            record.Dump = SerializeModifications(record.Modifications);
+            return record;
         }
 
         private static bool CanRestoreOverrides(Animator animator, Baseline baseline)
         {
+            if (IsUnresolved(baseline)) return false;
             var root = PrefabRoot(animator);
             if (!root) return string.IsNullOrEmpty(baseline.prefabRootId);
 
@@ -513,13 +560,20 @@ namespace PhotoToPose.Editor
             string globalId = GlobalObjectId.GetGlobalObjectIdSlow(animator).ToString();
             foreach (var item in store.baselines)
             {
-                if (item.animatorId == id || item.globalId == globalId)
-                {
-                    baseline = item;
-                    return item.bones.Count > 0;
-                }
+                if (!MatchesAnimator(item, animator, id, globalId)) continue;
+                RetryResolve(animator, item);
+                baseline = item;
+                return item.HasRecords;
             }
             return false;
+        }
+
+        private static bool MatchesAnimator(Baseline item, Animator animator, int instanceId, string globalId)
+        {
+            if (!string.IsNullOrEmpty(item.globalId) && item.globalId == globalId) return true;
+            if (item.animatorId != instanceId) return false;
+            return string.IsNullOrEmpty(item.globalId) ||
+                   GlobalObjectId.GetGlobalObjectIdSlow(animator).ToString() == item.globalId;
         }
 
         private static void Remove(Animator animator)
@@ -527,7 +581,7 @@ namespace PhotoToPose.Editor
             if (!animator || store == null) return;
             int id = animator.GetInstanceID();
             string globalId = GlobalObjectId.GetGlobalObjectIdSlow(animator).ToString();
-            store.baselines.RemoveAll(item => item.animatorId == id || item.globalId == globalId);
+            store.baselines.RemoveAll(item => MatchesAnimator(item, animator, id, globalId));
         }
 
         private static void Prune()
@@ -536,28 +590,130 @@ namespace PhotoToPose.Editor
             for (int i = store.baselines.Count - 1; i >= 0; i--)
             {
                 var item = store.baselines[i];
-                var animator = EditorUtility.InstanceIDToObject(item.animatorId) as Animator;
-                if (!animator && !string.IsNullOrEmpty(item.globalId) &&
-                    GlobalObjectId.TryParse(item.globalId, out var parsed))
-                    animator = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Animator;
+                var animator = ResolveStoredAnimator(item);
                 if (!animator)
                 {
-                    store.baselines.RemoveAt(i);
+                    ParkResolvedBones(item);
+                    if (!item.HasRecords) store.baselines.RemoveAt(i);
                     continue;
                 }
                 item.animatorId = animator.GetInstanceID();
                 var stale = new List<Transform>();
                 foreach (var bone in item.bones.Keys)
-                    if (!bone) stale.Add(bone);
-                foreach (var bone in stale)
-                {
-                    item.bones.Remove(bone);
-                    item.boneIds.Remove(bone);
-                    item.applied.Remove(bone);
-                    item.boneOverrides.Remove(bone);
-                }
-                if (item.bones.Count == 0) store.baselines.RemoveAt(i);
+                    if (!bone || !BoneMapper.BelongsTo(animator.transform, bone)) stale.Add(bone);
+                foreach (var bone in stale) ParkBone(item, bone);
+                RetryResolve(animator, item);
+                if (!item.HasRecords) store.baselines.RemoveAt(i);
             }
+        }
+
+        private static Animator ResolveStoredAnimator(Baseline item)
+        {
+            if (!string.IsNullOrEmpty(item.globalId) &&
+                GlobalObjectId.TryParse(item.globalId, out var parsed))
+            {
+                var byGlobal = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Animator;
+                if (byGlobal) return byGlobal;
+            }
+            var byId = EditorUtility.InstanceIDToObject(item.animatorId) as Animator;
+            if (!byId) return null;
+            if (string.IsNullOrEmpty(item.globalId)) return byId;
+            return GlobalObjectId.GetGlobalObjectIdSlow(byId).ToString() == item.globalId ? byId : null;
+        }
+
+        private static void ParkResolvedBones(Baseline item)
+        {
+            var bones = new List<Transform>(item.bones.Keys);
+            foreach (var bone in bones) ParkBone(item, bone);
+        }
+
+        private static void ParkBone(Baseline item, Transform bone)
+        {
+            item.boneIds.TryGetValue(bone, out var globalId);
+            item.bones.TryGetValue(bone, out var rotation);
+            item.applied.TryGetValue(bone, out var applied);
+            item.boneOverrides.TryGetValue(bone, out var overrides);
+            item.unresolvedBones.Add(new UnresolvedBone
+            {
+                globalId = globalId ?? "",
+                instanceId = bone ? bone.GetInstanceID() : 0,
+                rotation = rotation,
+                applied = applied,
+                overrides = overrides == null ? BoneOverrideRecord.Missing() : overrides.Clone()
+            });
+            item.bones.Remove(bone);
+            item.boneIds.Remove(bone);
+            item.applied.Remove(bone);
+            item.boneOverrides.Remove(bone);
+        }
+
+        private static void RetryResolve(Animator animator, Baseline baseline)
+        {
+            if (!animator || baseline == null) return;
+            for (int i = baseline.unresolvedBones.Count - 1; i >= 0; i--)
+            {
+                var pending = baseline.unresolvedBones[i];
+                var bone = ResolveStoredBone(animator, pending.instanceId, pending.globalId);
+                if (!bone) continue;
+                var rotation = pending.rotation;
+                var applied = pending.applied;
+                if (!PoseRetargeter.Normalize(ref rotation) || !PoseRetargeter.Normalize(ref applied))
+                    continue;
+                baseline.bones[bone] = rotation;
+                baseline.boneIds[bone] = string.IsNullOrEmpty(pending.globalId)
+                    ? GlobalObjectId.GetGlobalObjectIdSlow(bone).ToString()
+                    : pending.globalId;
+                baseline.applied[bone] = applied;
+                baseline.boneOverrides[bone] = RetryOverride(pending.overrides);
+                baseline.unresolvedBones.RemoveAt(i);
+            }
+
+            var live = new List<Transform>(baseline.bones.Keys);
+            foreach (var bone in live)
+            {
+                if (!bone) continue;
+                if (!baseline.boneOverrides.TryGetValue(bone, out var record) || record == null)
+                {
+                    baseline.boneOverrides[bone] = BoneOverrideRecord.Missing();
+                    continue;
+                }
+                baseline.boneOverrides[bone] = RetryOverride(record);
+            }
+        }
+
+        private static BoneOverrideRecord RetryOverride(BoneOverrideRecord record)
+        {
+            if (record == null) return BoneOverrideRecord.Missing();
+            if (record.State == BoneOverrideState.Missing) return record;
+            if (record.State == BoneOverrideState.Captured &&
+                record.Modifications != null &&
+                !HasDeadTargets(record.Modifications))
+                return record;
+            if (record.Dump == null) return record.State == BoneOverrideState.Unresolved
+                ? record
+                : BoneOverrideRecord.Unresolved(SerializeModifications(record.Modifications));
+            return RetryUnresolved(record.Dump);
+        }
+
+        private static bool HasDeadTargets(PropertyModification[] modifications)
+        {
+            foreach (var item in modifications)
+                if (item == null || !item.target) return true;
+            return false;
+        }
+
+        private static Transform ResolveStoredBone(Animator animator, int instanceId, string globalId)
+        {
+            if (!animator) return null;
+            if (!string.IsNullOrEmpty(globalId) && GlobalObjectId.TryParse(globalId, out var parsed))
+            {
+                var byGlobal = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Transform;
+                if (byGlobal && BoneMapper.BelongsTo(animator.transform, byGlobal)) return byGlobal;
+            }
+            var byId = EditorUtility.InstanceIDToObject(instanceId) as Transform;
+            if (!byId || !BoneMapper.BelongsTo(animator.transform, byId)) return null;
+            if (string.IsNullOrEmpty(globalId)) return byId;
+            return GlobalObjectId.GetGlobalObjectIdSlow(byId).ToString() == globalId ? byId : null;
         }
 
         private static void OnUndoRedo()
@@ -604,15 +760,23 @@ namespace PhotoToPose.Editor
                 var overrides = new List<SessionBoneOverride>();
                 foreach (var pair in item.bones)
                 {
-                    if (!pair.Key) continue;
                     bones.Add(item.boneIds.TryGetValue(pair.Key, out var id)
                         ? id
-                        : GlobalObjectId.GetGlobalObjectIdSlow(pair.Key).ToString());
-                    instanceIds.Add(pair.Key.GetInstanceID());
+                        : pair.Key ? GlobalObjectId.GetGlobalObjectIdSlow(pair.Key).ToString() : "");
+                    instanceIds.Add(pair.Key ? pair.Key.GetInstanceID() : 0);
                     rotations.Add(pair.Value);
                     applied.Add(item.applied.TryGetValue(pair.Key, out var last) ? last : pair.Value);
                     overrides.Add(SerializeBoneOverride(
                         item.boneOverrides.TryGetValue(pair.Key, out var record) ? record : null));
+                }
+                foreach (var pending in item.unresolvedBones)
+                {
+                    if (pending == null) continue;
+                    bones.Add(pending.globalId ?? "");
+                    instanceIds.Add(pending.instanceId);
+                    rotations.Add(pending.rotation);
+                    applied.Add(pending.applied);
+                    overrides.Add(SerializeBoneOverride(pending.overrides));
                 }
                 dump.avatars[i] = new SessionAvatar
                 {
@@ -641,20 +805,26 @@ namespace PhotoToPose.Editor
                     modifications = Array.Empty<SessionModification>()
                 };
             }
-            if (record.State == BoneOverrideState.Unresolved)
+            if (record.State == BoneOverrideState.Unresolved ||
+                (record.State == BoneOverrideState.Captured &&
+                 (record.Modifications == null || HasDeadTargets(record.Modifications))))
             {
                 return new SessionBoneOverride
                 {
                     captured = true,
                     unresolved = true,
-                    modifications = CloneDump(record.Dump) ?? Array.Empty<SessionModification>()
+                    modifications = CloneDump(record.Dump) ??
+                        SerializeModifications(record.Modifications) ??
+                        Array.Empty<SessionModification>()
                 };
             }
             return new SessionBoneOverride
             {
                 captured = true,
                 unresolved = false,
-                modifications = SerializeModifications(record.Modifications ?? Array.Empty<PropertyModification>())
+                modifications = record.Dump != null
+                    ? CloneDump(record.Dump)
+                    : SerializeModifications(record.Modifications ?? Array.Empty<PropertyModification>())
             };
         }
 
@@ -689,43 +859,61 @@ namespace PhotoToPose.Editor
             {
                 if (avatar == null) continue;
                 var animator = ResolveAnimator(avatar);
-                if (!animator || avatar.rotations == null) continue;
                 var baseline = new Baseline
                 {
-                    animatorId = animator.GetInstanceID(),
+                    animatorId = animator ? animator.GetInstanceID() : avatar.instanceId,
                     globalId = string.IsNullOrEmpty(avatar.animatorId)
-                        ? GlobalObjectId.GetGlobalObjectIdSlow(animator).ToString()
+                        ? animator ? GlobalObjectId.GetGlobalObjectIdSlow(animator).ToString() : ""
                         : avatar.animatorId,
                     prefabRootId = avatar.prefabRootId ?? "",
                     modifications = DeserializeModifications(avatar.modifications)
                 };
+                if (avatar.rotations == null)
+                {
+                    if (baseline.HasRecords || !string.IsNullOrEmpty(baseline.globalId))
+                        store.baselines.Add(baseline);
+                    continue;
+                }
                 int count = avatar.rotations.Length;
-                bool resolved = true;
                 for (int i = 0; i < count; i++)
                 {
-                    var bone = ResolveBone(avatar, i);
                     var rotation = avatar.rotations[i];
-                    if (!bone || !PoseRetargeter.Normalize(ref rotation))
-                    {
-                        resolved = false;
-                        break;
-                    }
-                    baseline.bones[bone] = rotation;
-                    baseline.boneIds[bone] = avatar.boneIds != null && i < avatar.boneIds.Length
-                        ? avatar.boneIds[i]
-                        : GlobalObjectId.GetGlobalObjectIdSlow(bone).ToString();
                     var applied = avatar.applied != null && i < avatar.applied.Length
                         ? avatar.applied[i]
                         : rotation;
-                    if (!PoseRetargeter.Normalize(ref applied))
+                    string boneId = avatar.boneIds != null && i < avatar.boneIds.Length
+                        ? avatar.boneIds[i]
+                        : "";
+                    int boneInstance = avatar.boneInstanceIds != null && i < avatar.boneInstanceIds.Length
+                        ? avatar.boneInstanceIds[i]
+                        : 0;
+                    var bone = animator ? ResolveStoredBone(animator, boneInstance, boneId) : null;
+                    bool rotationOk = PoseRetargeter.Normalize(ref rotation) &&
+                                      PoseRetargeter.Normalize(ref applied);
+                    var overrides = RestoreBoneOverrides(avatar, baseline, bone, i);
+                    if (!bone || !rotationOk)
                     {
-                        resolved = false;
-                        break;
+                        baseline.unresolvedBones.Add(new UnresolvedBone
+                        {
+                            globalId = boneId ?? "",
+                            instanceId = boneInstance,
+                            rotation = avatar.rotations[i],
+                            applied = avatar.applied != null && i < avatar.applied.Length
+                                ? avatar.applied[i]
+                                : avatar.rotations[i],
+                            overrides = overrides
+                        });
+                        continue;
                     }
+                    if (string.IsNullOrEmpty(boneId))
+                        boneId = GlobalObjectId.GetGlobalObjectIdSlow(bone).ToString();
+                    baseline.bones[bone] = rotation;
+                    baseline.boneIds[bone] = boneId;
                     baseline.applied[bone] = applied;
-                    baseline.boneOverrides[bone] = RestoreBoneOverrides(avatar, baseline, bone, i);
+                    baseline.boneOverrides[bone] = RetryOverride(overrides);
                 }
-                if (resolved && baseline.bones.Count > 0) store.baselines.Add(baseline);
+                if (animator) RetryResolve(animator, baseline);
+                if (baseline.HasRecords) store.baselines.Add(baseline);
             }
         }
 
@@ -739,32 +927,38 @@ namespace PhotoToPose.Editor
                 if (recorded.unresolved)
                     return RetryUnresolved(recorded.modifications);
                 var restored = DeserializeModifications(recorded.modifications);
-                return restored == null
-                    ? BoneOverrideRecord.Unresolved(recorded.modifications)
-                    : BoneOverrideRecord.Captured(restored);
+                if (restored == null) return BoneOverrideRecord.Unresolved(recorded.modifications);
+                var captured = BoneOverrideRecord.Captured(restored);
+                captured.Dump = CloneDump(recorded.modifications);
+                return captured;
             }
 
+            if (bone == null)
+                return avatar.modifications == null
+                    ? BoneOverrideRecord.Missing()
+                    : BoneOverrideRecord.Unresolved(avatar.modifications);
             if (avatar.modifications != null && baseline.modifications == null)
                 return BoneOverrideRecord.Unresolved(avatar.modifications);
-            if (baseline.modifications == null) return BoneOverrideRecord.Captured(Array.Empty<PropertyModification>());
+            if (baseline.modifications == null) return CapturedRecord(Array.Empty<PropertyModification>());
             var sources = new HashSet<Object>();
             AddSources(bone, sources);
-            var captured = new List<PropertyModification>();
+            var capturedLegacy = new List<PropertyModification>();
             foreach (var item in baseline.modifications)
             {
                 if (item == null || !item.target) return BoneOverrideRecord.Unresolved(avatar.modifications);
                 if (!IsToolRotation(item, sources)) continue;
-                captured.Add(CloneModification(item));
+                capturedLegacy.Add(CloneModification(item));
             }
-            return BoneOverrideRecord.Captured(captured.ToArray());
+            return CapturedRecord(capturedLegacy.ToArray());
         }
 
         private static BoneOverrideRecord RetryUnresolved(SessionModification[] dump)
         {
             var restored = DeserializeModifications(dump);
-            return restored == null
-                ? BoneOverrideRecord.Unresolved(dump)
-                : BoneOverrideRecord.Captured(restored);
+            if (restored == null) return BoneOverrideRecord.Unresolved(dump);
+            var captured = BoneOverrideRecord.Captured(restored);
+            captured.Dump = CloneDump(dump);
+            return captured;
         }
 
         private static PropertyModification[] DeserializeModifications(SessionModification[] modifications)
@@ -804,25 +998,16 @@ namespace PhotoToPose.Editor
 
         private static Animator ResolveAnimator(SessionAvatar avatar)
         {
-            var byId = EditorUtility.InstanceIDToObject(avatar.instanceId) as Animator;
-            if (byId) return byId;
             if (!string.IsNullOrEmpty(avatar.animatorId) &&
                 GlobalObjectId.TryParse(avatar.animatorId, out var parsed))
-                return GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Animator;
-            return null;
-        }
-
-        private static Transform ResolveBone(SessionAvatar avatar, int index)
-        {
-            if (avatar.boneInstanceIds != null && index < avatar.boneInstanceIds.Length)
             {
-                var byId = EditorUtility.InstanceIDToObject(avatar.boneInstanceIds[index]) as Transform;
-                if (byId) return byId;
+                var byGlobal = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Animator;
+                if (byGlobal) return byGlobal;
             }
-            if (avatar.boneIds != null && index < avatar.boneIds.Length &&
-                GlobalObjectId.TryParse(avatar.boneIds[index], out var parsed))
-                return GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Transform;
-            return null;
+            var byId = EditorUtility.InstanceIDToObject(avatar.instanceId) as Animator;
+            if (!byId) return null;
+            if (string.IsNullOrEmpty(avatar.animatorId)) return byId;
+            return GlobalObjectId.GetGlobalObjectIdSlow(byId).ToString() == avatar.animatorId ? byId : null;
         }
 
         private static List<Baseline> CloneBaselines()
@@ -843,6 +1028,8 @@ namespace PhotoToPose.Editor
                 foreach (var pair in item.applied) copy.applied[pair.Key] = pair.Value;
                 foreach (var pair in item.boneOverrides)
                     copy.boneOverrides[pair.Key] = pair.Value == null ? null : pair.Value.Clone();
+                foreach (var pending in item.unresolvedBones)
+                    copy.unresolvedBones.Add(pending == null ? null : pending.Clone());
                 clone.Add(copy);
             }
             return clone;
@@ -882,6 +1069,14 @@ namespace PhotoToPose.Editor
             }
         }
 
+        internal enum BaselineState
+        {
+            Empty,
+            Active,
+            Unresolved,
+            Conflict
+        }
+
         internal sealed class Baseline
         {
             internal int animatorId;
@@ -893,6 +1088,27 @@ namespace PhotoToPose.Editor
             internal readonly Dictionary<Transform, Quaternion> applied = new Dictionary<Transform, Quaternion>();
             internal readonly Dictionary<Transform, BoneOverrideRecord> boneOverrides =
                 new Dictionary<Transform, BoneOverrideRecord>();
+            internal readonly List<UnresolvedBone> unresolvedBones = new List<UnresolvedBone>();
+            internal bool HasRecords => bones.Count > 0 || unresolvedBones.Count > 0;
+        }
+
+        internal sealed class UnresolvedBone
+        {
+            internal string globalId;
+            internal int instanceId;
+            internal Quaternion rotation;
+            internal Quaternion applied;
+            internal BoneOverrideRecord overrides;
+
+            internal UnresolvedBone Clone() =>
+                new UnresolvedBone
+                {
+                    globalId = globalId,
+                    instanceId = instanceId,
+                    rotation = rotation,
+                    applied = applied,
+                    overrides = overrides == null ? null : overrides.Clone()
+                };
         }
 
         internal enum BoneOverrideState
