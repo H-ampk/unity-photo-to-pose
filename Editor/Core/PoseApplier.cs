@@ -17,6 +17,7 @@ namespace PhotoToPose.Editor
         internal const string ResetUndoName = "Reset Pose";
         internal const string ConflictCode = "POSE_CONFLICT";
         internal const string UnresolvedOverrideCode = "OVERRIDE_UNRESOLVED";
+        internal const string LegacyAppliedUnknownCode = "LEGACY_APPLIED_UNKNOWN";
         private const string SessionKey = "PhotoToPose.PoseApplier.Baselines.v1";
         private const double ConflictAngle = .05;
 
@@ -54,6 +55,7 @@ namespace PhotoToPose.Editor
             if (HasAmbiguousIdentity(animator)) return BaselineState.Unresolved;
             if (!TryFind(animator, out var baseline)) return BaselineState.Empty;
             if (IsUnresolved(baseline)) return BaselineState.Unresolved;
+            if (baseline.appliedUnknown) return BaselineState.Legacy;
             if (HasConflict(animator)) return BaselineState.Conflict;
             return BaselineState.Active;
         }
@@ -78,6 +80,11 @@ namespace PhotoToPose.Editor
             if (IsUnresolved(baseline) || baseline.bones.Count == 0)
             {
                 LastFailure = UnresolvedOverrideCode;
+                return false;
+            }
+            if (baseline.appliedUnknown)
+            {
+                LastFailure = LegacyAppliedUnknownCode;
                 return false;
             }
 
@@ -106,6 +113,7 @@ namespace PhotoToPose.Editor
                 return false;
             }
             if (HasUnresolvedReferences(animator)) return false;
+            if (HasLegacyAppliedUnknown(animator)) return false;
             if (HasConflict(animator)) return false;
             return Commit(animator, writes, ApplyUndoName, true);
         }
@@ -123,6 +131,7 @@ namespace PhotoToPose.Editor
             }
             if (!TryFind(animator, out var baseline) || !baseline.HasRecords) return false;
             if (HasUnresolvedReferences(animator)) return false;
+            if (HasLegacyAppliedUnknown(animator)) return false;
             if (!BoneMapper.TryMap(animator, out _, out _)) return false;
             if (baseline.bones.Count == 0) return false;
             if (HasConflict(animator)) return false;
@@ -199,6 +208,14 @@ namespace PhotoToPose.Editor
             return true;
         }
 
+        private static bool HasLegacyAppliedUnknown(Animator animator)
+        {
+            if (!TryFind(animator, out var baseline) || !baseline.HasRecords) return false;
+            if (!baseline.appliedUnknown) return false;
+            LastFailure = LegacyAppliedUnknownCode;
+            return true;
+        }
+
         private static bool IsUnresolved(Baseline baseline)
         {
             if (baseline == null || !baseline.HasRecords) return false;
@@ -226,7 +243,7 @@ namespace PhotoToPose.Editor
         private static bool HasConflict(Animator animator)
         {
             if (!TryFind(animator, out var baseline) || baseline.applied.Count == 0) return false;
-            if (IsUnresolved(baseline)) return false;
+            if (IsUnresolved(baseline) || baseline.appliedUnknown) return false;
             var names = new List<string>();
             foreach (var pair in baseline.applied)
             {
@@ -281,6 +298,11 @@ namespace PhotoToPose.Editor
                 if (TryFind(animator, out var live) && IsUnresolved(live))
                 {
                     LastFailure = UnresolvedOverrideCode;
+                    return Fail(group, snapshot, previous);
+                }
+                if (TryFind(animator, out var unknown) && unknown.appliedUnknown)
+                {
+                    LastFailure = LegacyAppliedUnknownCode;
                     return Fail(group, snapshot, previous);
                 }
                 if (!applying && TryFind(animator, out var restoreBaseline) &&
@@ -346,7 +368,7 @@ namespace PhotoToPose.Editor
         {
             if (TryFind(animator, out var baseline))
             {
-                if (IsUnresolved(baseline)) return false;
+                if (IsUnresolved(baseline) || baseline.appliedUnknown) return false;
             }
             else
             {
@@ -849,12 +871,13 @@ namespace PhotoToPose.Editor
                 if (!bone) continue;
                 var rotation = pending.rotation;
                 var applied = pending.applied;
-                if (!PoseRetargeter.Normalize(ref rotation) || !PoseRetargeter.Normalize(ref applied))
+                if (!PoseRetargeter.Normalize(ref rotation)) continue;
+                if (!baseline.appliedUnknown && !PoseRetargeter.Normalize(ref applied))
                     continue;
                 baseline.bones[bone] = rotation;
                 baseline.boneIds[bone] = GlobalObjectId.GetGlobalObjectIdSlow(bone).ToString();
                 baseline.boneInstanceIds[bone] = bone.GetInstanceID();
-                baseline.applied[bone] = applied;
+                if (!baseline.appliedUnknown) baseline.applied[bone] = applied;
                 baseline.boneOverrides[bone] = RetryOverride(pending.overrides, bone);
                 baseline.unresolvedBones.RemoveAt(i);
             }
@@ -1059,7 +1082,8 @@ namespace PhotoToPose.Editor
                         : pair.Key ? GlobalObjectId.GetGlobalObjectIdSlow(pair.Key).ToString() : "");
                     instanceIds.Add(pair.Key ? pair.Key.GetInstanceID() : 0);
                     rotations.Add(pair.Value);
-                    applied.Add(item.applied.TryGetValue(pair.Key, out var last) ? last : pair.Value);
+                    if (!item.appliedUnknown)
+                        applied.Add(item.applied.TryGetValue(pair.Key, out var last) ? last : pair.Value);
                     overrides.Add(SerializeBoneOverride(
                         item.boneOverrides.TryGetValue(pair.Key, out var record) ? record : null));
                 }
@@ -1069,7 +1093,7 @@ namespace PhotoToPose.Editor
                     bones.Add(pending.globalId ?? "");
                     instanceIds.Add(pending.instanceId);
                     rotations.Add(pending.rotation);
-                    applied.Add(pending.applied);
+                    if (!item.appliedUnknown) applied.Add(pending.applied);
                     overrides.Add(SerializeBoneOverride(pending.overrides));
                 }
                 dump.avatars[i] = new SessionAvatar
@@ -1081,7 +1105,8 @@ namespace PhotoToPose.Editor
                     boneIds = bones.ToArray(),
                     boneInstanceIds = instanceIds.ToArray(),
                     rotations = rotations.ToArray(),
-                    applied = applied.ToArray(),
+                    applied = item.appliedUnknown ? Array.Empty<Quaternion>() : applied.ToArray(),
+                    appliedUnknown = item.appliedUnknown,
                     boneOverrides = overrides.ToArray(),
                     modifications = SerializeModifications(item.modifications)
                 };
@@ -1176,12 +1201,13 @@ namespace PhotoToPose.Editor
                     continue;
                 }
                 int count = avatar.rotations.Length;
+                baseline.appliedUnknown = IsAppliedUnknown(avatar, count);
                 for (int i = 0; i < count; i++)
                 {
                     var rotation = avatar.rotations[i];
-                    var applied = avatar.applied != null && i < avatar.applied.Length
-                        ? avatar.applied[i]
-                        : rotation;
+                    bool hasApplied = !baseline.appliedUnknown &&
+                                      avatar.applied != null && i < avatar.applied.Length;
+                    var applied = hasApplied ? avatar.applied[i] : default;
                     string boneId = avatar.boneIds != null && i < avatar.boneIds.Length
                         ? avatar.boneIds[i]
                         : "";
@@ -1190,7 +1216,7 @@ namespace PhotoToPose.Editor
                         : 0;
                     var bone = animator ? ResolveStoredBone(animator, boneInstance, boneId) : null;
                     bool rotationOk = PoseRetargeter.Normalize(ref rotation) &&
-                                      PoseRetargeter.Normalize(ref applied);
+                                      (!hasApplied || PoseRetargeter.Normalize(ref applied));
                     var overrides = RestoreBoneOverrides(avatar, baseline, bone, i);
                     if (!bone || !rotationOk)
                     {
@@ -1199,9 +1225,7 @@ namespace PhotoToPose.Editor
                             globalId = boneId ?? "",
                             instanceId = boneInstance,
                             rotation = avatar.rotations[i],
-                            applied = avatar.applied != null && i < avatar.applied.Length
-                                ? avatar.applied[i]
-                                : avatar.rotations[i],
+                            applied = hasApplied ? avatar.applied[i] : default,
                             overrides = overrides
                         });
                         continue;
@@ -1211,7 +1235,7 @@ namespace PhotoToPose.Editor
                     baseline.bones[bone] = rotation;
                     baseline.boneIds[bone] = boneId;
                     baseline.boneInstanceIds[bone] = bone.GetInstanceID();
-                    baseline.applied[bone] = applied;
+                    if (hasApplied) baseline.applied[bone] = applied;
                     baseline.boneOverrides[bone] = RetryOverride(overrides, bone);
                 }
                 if (animator)
@@ -1221,6 +1245,13 @@ namespace PhotoToPose.Editor
                 }
                 if (baseline.HasRecords) store.baselines.Add(baseline);
             }
+        }
+
+        private static bool IsAppliedUnknown(SessionAvatar avatar, int count)
+        {
+            if (avatar == null || count <= 0) return false;
+            if (avatar.appliedUnknown) return true;
+            return avatar.applied == null || avatar.applied.Length == 0 || avatar.applied.Length < count;
         }
 
         private static BoneOverrideRecord RestoreBoneOverrides(
@@ -1351,7 +1382,8 @@ namespace PhotoToPose.Editor
                     globalId = item.globalId,
                     prefabRootId = item.prefabRootId,
                     prefabRootInstanceId = item.prefabRootInstanceId,
-                    modifications = CloneModifications(item.modifications)
+                    modifications = CloneModifications(item.modifications),
+                    appliedUnknown = item.appliedUnknown
                 };
                 foreach (var pair in item.bones) copy.bones[pair.Key] = pair.Value;
                 foreach (var pair in item.boneIds) copy.boneIds[pair.Key] = pair.Value;
@@ -1405,7 +1437,8 @@ namespace PhotoToPose.Editor
             Empty,
             Active,
             Unresolved,
-            Conflict
+            Conflict,
+            Legacy
         }
 
         internal sealed class Baseline
@@ -1423,6 +1456,7 @@ namespace PhotoToPose.Editor
             internal readonly Dictionary<Transform, BoneOverrideRecord> boneOverrides =
                 new Dictionary<Transform, BoneOverrideRecord>();
             internal readonly List<UnresolvedBone> unresolvedBones = new List<UnresolvedBone>();
+            internal bool appliedUnknown;
             internal bool HasRecords => bones.Count > 0 || unresolvedBones.Count > 0;
         }
 
@@ -1505,6 +1539,7 @@ namespace PhotoToPose.Editor
             public int[] boneInstanceIds;
             public Quaternion[] rotations;
             public Quaternion[] applied;
+            public bool appliedUnknown;
             public SessionBoneOverride[] boneOverrides;
             public SessionModification[] modifications;
         }

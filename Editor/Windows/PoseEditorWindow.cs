@@ -530,11 +530,7 @@ namespace PhotoToPose.Editor
             }
             if (!TryGetRest(target, map, out var rest))
             {
-                ShowApplyStatus(
-                    PoseApplier.LastFailure == PoseApplier.UnresolvedOverrideCode
-                        ? DescribeUnresolvedOverrides()
-                        : DescribeApplyError("REST_FAILED"),
-                    true);
+                ShowApplyStatus(DescribeRestFailure(), true);
                 RefreshControls();
                 return;
             }
@@ -942,6 +938,8 @@ namespace PhotoToPose.Editor
                     return "A bone was edited after Apply. Undo that edit or restore the applied rotation, then try again.";
                 case "OVERRIDE_UNRESOLVED":
                     return DescribeUnresolvedOverrides();
+                case "LEGACY_APPLIED_UNKNOWN":
+                    return DescribeLegacyAppliedUnknown();
                 default:
                     return "Could not apply the pose. Check the avatar and estimated pose, then try again.";
             }
@@ -953,6 +951,8 @@ namespace PhotoToPose.Editor
                 return DescribeConflict(PoseApplier.LastConflict);
             if (PoseApplier.LastFailure == PoseApplier.UnresolvedOverrideCode)
                 return DescribeUnresolvedOverrides();
+            if (PoseApplier.LastFailure == PoseApplier.LegacyAppliedUnknownCode)
+                return DescribeLegacyAppliedUnknown();
             return DescribeApplyError("APPLY_FAILED");
         }
 
@@ -962,13 +962,32 @@ namespace PhotoToPose.Editor
                 return DescribeConflict(PoseApplier.LastConflict);
             if (PoseApplier.LastFailure == PoseApplier.UnresolvedOverrideCode)
                 return DescribeUnresolvedOverrides();
+            if (PoseApplier.LastFailure == PoseApplier.LegacyAppliedUnknownCode)
+                return DescribeLegacyAppliedUnknown();
             return "Could not reset the pose. Select the same scene Humanoid and try again.";
+        }
+
+        internal static string DescribeRestFailure()
+        {
+            if (PoseApplier.LastFailure == PoseApplier.UnresolvedOverrideCode)
+                return DescribeUnresolvedOverrides();
+            if (PoseApplier.LastFailure == PoseApplier.LegacyAppliedUnknownCode)
+                return DescribeLegacyAppliedUnknown();
+            return DescribeApplyError("REST_FAILED");
         }
 
         internal static string DescribeUnresolvedOverrides()
         {
             return "Unable to restore the original prefab overrides. " +
                    "The saved reference could not be resolved. No changes were made.";
+        }
+
+        internal static string DescribeLegacyAppliedUnknown()
+        {
+            return "This pose was applied using an older version. " +
+                   "The original applied rotation data is unavailable. " +
+                   "Apply and Reset have been blocked to protect " +
+                   "your existing edits. No changes were made.";
         }
 
         internal static string DescribeConflict(string bones)
