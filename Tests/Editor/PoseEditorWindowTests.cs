@@ -421,6 +421,21 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void UnresolvedOverrideMessageIsDistinctFromConflictAndConfidence()
+        {
+            string unresolved = PoseEditorWindow.DescribeUnresolvedOverrides();
+            Assert.AreEqual(
+                "Unable to restore the original prefab overrides. " +
+                "The saved reference could not be resolved. No changes were made.",
+                unresolved);
+            StringAssert.DoesNotContain("Low confidence", unresolved);
+            StringAssert.DoesNotContain("edited after Apply", unresolved);
+            StringAssert.Contains("confidence is too low", PoseEditorWindow.DescribeApplyError("LOW_CONFIDENCE"));
+            StringAssert.Contains("edited after Apply", PoseEditorWindow.DescribeConflict("Head"));
+            Assert.AreEqual(unresolved, PoseEditorWindow.DescribeApplyError("OVERRIDE_UNRESOLVED"));
+        }
+
+        [Test]
         public void DomainReloadEquivalentClearsTransientBusyState()
         {
             PrepareRuntimeFiles();

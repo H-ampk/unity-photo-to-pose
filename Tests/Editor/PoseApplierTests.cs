@@ -639,6 +639,170 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void PrefabUnresolvedOverrideSurvivesSessionReloadAndUnrelatedUndoRedo()
+        {
+            WithPrefab(false, (prefab, instance, animator) =>
+            {
+                var bone = bones[Bone.LeftLowerArm];
+                bone.localRotation = Quaternion.Euler(0f, 0f, 18f);
+                var serialized = new SerializedObject(bone);
+                serialized.FindProperty("m_LocalEulerAnglesHint").vector3Value = new Vector3(0f, 33f, 0f);
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                PrefabUtility.RecordPrefabInstancePropertyModifications(bone);
+                var existingOverrides = BoneOverrideKeys(instance, bone);
+                Assert.IsNotEmpty(existingOverrides);
+                Assert.IsTrue(existingOverrides.Any(item => item.Contains("|m_LocalRotation.")));
+                Assert.IsTrue(existingOverrides.Any(item => item.Contains("|m_LocalEulerAnglesHint.")));
+                var mesh = new Mesh();
+                mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.AddBlendShapeFrame("Smile", 100, new[] { Vector3.up, Vector3.zero, Vector3.zero }, null, null);
+                var renderer = instance.AddComponent<SkinnedMeshRenderer>();
+                renderer.sharedMesh = mesh;
+                renderer.SetBlendShapeWeight(0, 42);
+                var rest = Snapshot(animator);
+                string prefabJson = PrefabJson(prefab);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                Assert.AreEqual(42, renderer.GetBlendShapeWeight(0));
+                var posed = Snapshot(animator);
+                var posedLocals = LocalStates(animator);
+                var posedOverrides = OverrideKeys(instance);
+                bool dirty = instance.scene.isDirty;
+                CollectionAssert.AreNotEqual(existingOverrides, BoneOverrideKeys(instance, bone));
+
+                Undo.ClearAll();
+                string json = SessionState.GetString(BaselineSessionKey, "");
+                Assert.IsFalse(string.IsNullOrEmpty(json));
+                StringAssert.Contains("\"targetId\":", json);
+                SessionState.SetString(BaselineSessionKey, BreakOverrideTargetIds(json, MissingTargetId));
+                PoseApplier.ReloadSessionForTests();
+                Assert.IsTrue(PoseApplier.HasBaseline(animator));
+                AssertUnresolvedResetBlocked(animator, instance, posed, posedLocals, posedOverrides, prefab, dirty);
+                PerformUnrelatedUndoRedo();
+                StringAssert.Contains("\"unresolved\":true", SessionState.GetString(BaselineSessionKey, ""));
+                AssertUnresolvedResetBlocked(animator, instance, posed, posedLocals, posedOverrides, prefab, dirty);
+                Assert.IsFalse(PoseApplier.TryReset(animator));
+                Assert.AreEqual(PoseApplier.UnresolvedOverrideCode, PoseApplier.LastFailure);
+                CollectionAssert.AreEqual(posedOverrides, OverrideKeys(instance));
+                Assert.IsFalse(PoseApplier.TryApply(animator, SolvePrefab(animator, BentLimbs())));
+                Assert.AreEqual(PoseApplier.UnresolvedOverrideCode, PoseApplier.LastFailure);
+                CollectionAssert.AreEqual(posed, Snapshot(animator));
+                CollectionAssert.AreEqual(posedOverrides, OverrideKeys(instance));
+                Assert.AreEqual(42, renderer.GetBlendShapeWeight(0));
+                Assert.IsTrue(PoseApplier.HasBaseline(animator));
+                CollectionAssert.AreNotEqual(rest, Snapshot(animator));
+                Object.DestroyImmediate(mesh);
+            });
+        }
+
+        [Test]
+        public void PrefabUnresolvedObjectReferenceKeepsOverrides()
+        {
+            AssertUnresolvedSessionReset(json => BreakOverrideObjectReferenceIds(json, MissingTargetId));
+        }
+
+        [Test]
+        public void PrefabInvalidGlobalObjectIdKeepsOverrides()
+        {
+            AssertUnresolvedSessionReset(json => BreakOverrideTargetIds(json, "not-a-valid-global-id"));
+        }
+
+        [Test]
+        public void PrefabSingleUnresolvedOverrideAmongManyKeepsOverrides()
+        {
+            AssertUnresolvedSessionReset(json => BreakOverrideTargetIds(json, MissingTargetId, 1));
+        }
+
+        [Test]
+        public void PrefabSingleUnresolvedBoneAmongManyKeepsOverrides()
+        {
+            WithPrefab(false, (prefab, instance, animator) =>
+            {
+                PrepareRotationAndHintOverrides(bones[Bone.LeftLowerArm]);
+                PrepareRotationAndHintOverrides(bones[Bone.RightLowerArm], 22f, 11f);
+                var left = BoneOverrideKeys(instance, bones[Bone.LeftLowerArm]);
+                var right = BoneOverrideKeys(instance, bones[Bone.RightLowerArm]);
+                Assert.IsNotEmpty(left);
+                Assert.IsNotEmpty(right);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var posedOverrides = OverrideKeys(instance);
+                Undo.ClearAll();
+                string sourceId = GlobalObjectId.GetGlobalObjectIdSlow(
+                    PrefabUtility.GetCorrespondingObjectFromSource(bones[Bone.LeftLowerArm])).ToString();
+                string json = SessionState.GetString(BaselineSessionKey, "");
+                StringAssert.Contains(sourceId, json);
+                SessionState.SetString(BaselineSessionKey,
+                    json.Replace("\"targetId\":\"" + sourceId + "\"", "\"targetId\":\"" + MissingTargetId + "\""));
+                PoseApplier.ReloadSessionForTests();
+                PoseApplier.ReloadSessionForTests();
+                PerformUnrelatedUndoRedo();
+                Assert.IsFalse(PoseApplier.TryReset(animator));
+                Assert.AreEqual(PoseApplier.UnresolvedOverrideCode, PoseApplier.LastFailure);
+                CollectionAssert.AreEqual(posed, Snapshot(animator));
+                CollectionAssert.AreEqual(posedOverrides, OverrideKeys(instance));
+                Assert.AreEqual(EditorJsonUtility.ToJson(prefab.transform), PrefabJson(prefab));
+            });
+        }
+
+        [Test]
+        public void PrefabEmptyObjectReferenceIsNotTreatedAsUnresolved()
+        {
+            WithPrefab(true, (prefab, instance, animator) =>
+            {
+                var before = OverrideKeys(instance);
+                var rest = Snapshot(animator);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                string json = SessionState.GetString(BaselineSessionKey, "");
+                StringAssert.Contains("\"objectReferenceId\":\"\"", json);
+                PoseApplier.ReloadSessionForTests();
+                PerformUnrelatedUndoRedo();
+                Assert.IsTrue(PoseApplier.TryReset(animator));
+                CollectionAssert.AreEqual(rest, Snapshot(animator));
+                CollectionAssert.AreEqual(before, OverrideKeys(instance));
+                Assert.AreEqual(EditorJsonUtility.ToJson(prefab.transform), PrefabJson(prefab));
+            });
+        }
+
+        [Test]
+        public void PrefabUnresolvedOverridesStayIsolatedAcrossAvatars()
+        {
+            GameObject firstPrefab = null, secondPrefab = null;
+            string firstPath = "Assets/PoseUnresolvedA-" + Guid.NewGuid().ToString("N") + ".prefab";
+            string secondPath = "Assets/PoseUnresolvedB-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var first = CreatePrefabInstance(firstPath, true, out firstPrefab);
+                var firstBones = new Dictionary<Bone, Transform>(bones);
+                Assert.IsTrue(PoseApplier.TryApply(first, Solve(first, RaisedLeftArm(), firstBones)));
+                var firstPosed = Snapshot(first);
+                var firstOverrides = OverrideKeys(first.gameObject);
+                Undo.ClearAll();
+                string json = SessionState.GetString(BaselineSessionKey, "");
+                SessionState.SetString(BaselineSessionKey, BreakOverrideTargetIds(json, MissingTargetId));
+                PoseApplier.ReloadSessionForTests();
+
+                var second = CreatePrefabInstance(secondPath, false, out secondPrefab);
+                var secondBones = new Dictionary<Bone, Transform>(bones);
+                var secondBefore = OverrideKeys(second.gameObject);
+                var secondRest = Snapshot(second);
+                Assert.IsTrue(PoseApplier.TryApply(second, Solve(second, BentLimbs(), secondBones)));
+                PerformUnrelatedUndoRedo();
+                Assert.IsFalse(PoseApplier.TryReset(first));
+                CollectionAssert.AreEqual(firstPosed, Snapshot(first));
+                CollectionAssert.AreEqual(firstOverrides, OverrideKeys(first.gameObject));
+                Assert.IsTrue(PoseApplier.TryReset(second));
+                CollectionAssert.AreEqual(secondRest, Snapshot(second));
+                CollectionAssert.AreEqual(secondBefore, OverrideKeys(second.gameObject));
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(firstPath);
+                AssetDatabase.DeleteAsset(secondPath);
+            }
+        }
+
+        [Test]
         public void PrefabRepeatedApplyThenResetRestoresOverrides()
         {
             WithPrefab(false, (prefab, instance, animator) =>
@@ -1012,6 +1176,9 @@ namespace PhotoToPose.Editor.Tests
             Assert.AreEqual(rootState, (root.localPosition, root.localRotation, root.localScale));
         }
 
+        private const string BaselineSessionKey = "PhotoToPose.PoseApplier.Baselines.v1";
+        private const string MissingTargetId = "GlobalObjectId_V1-1-00000000000000000000000000000000-424242-0";
+
         private enum Sequence { ApplyReset, ApplyReapplyReset, ApplyUndoRedoReset }
 
         private void AssertPrefabReset(bool existingOverride, Sequence sequence)
@@ -1187,6 +1354,116 @@ namespace PhotoToPose.Editor.Tests
                 .OrderBy(item => item, StringComparer.Ordinal)
                 .ToArray();
         }
+
+        private void AssertUnresolvedSessionReset(Func<string, string> breakJson)
+        {
+            WithPrefab(false, (prefab, instance, animator) =>
+            {
+                PrepareRotationAndHintOverrides(bones[Bone.LeftLowerArm]);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var posedLocals = LocalStates(animator);
+                var posedOverrides = OverrideKeys(instance);
+                string prefabJson = PrefabJson(prefab);
+                bool dirty = instance.scene.isDirty;
+                Undo.ClearAll();
+                string json = SessionState.GetString(BaselineSessionKey, "");
+                SessionState.SetString(BaselineSessionKey, breakJson(json));
+                PoseApplier.ReloadSessionForTests();
+                PerformUnrelatedUndoRedo();
+                AssertUnresolvedResetBlocked(animator, instance, posed, posedLocals, posedOverrides, prefab, dirty);
+                Assert.AreEqual(prefabJson, PrefabJson(prefab));
+            });
+        }
+
+        private void AssertUnresolvedResetBlocked(
+            Animator animator, GameObject instance, string[] posed, string[] posedLocals,
+            string[] posedOverrides, GameObject prefab, bool dirty)
+        {
+            var hand = bones[Bone.LeftHand].localRotation;
+            Assert.IsFalse(PoseApplier.TryReset(animator),
+                "Reset must stop when a saved override reference cannot be resolved.");
+            Assert.AreEqual(PoseApplier.UnresolvedOverrideCode, PoseApplier.LastFailure);
+            Assert.IsTrue(string.IsNullOrEmpty(PoseApplier.LastConflict));
+            Assert.AreEqual(
+                "Unable to restore the original prefab overrides. " +
+                "The saved reference could not be resolved. No changes were made.",
+                PoseEditorWindow.DescribeResetFailure());
+            StringAssert.DoesNotContain("Low confidence", PoseEditorWindow.DescribeResetFailure());
+            StringAssert.DoesNotContain("edited after Apply", PoseEditorWindow.DescribeResetFailure());
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+            CollectionAssert.AreEqual(posedOverrides, OverrideKeys(instance));
+            CollectionAssert.AreEqual(posedLocals, LocalStates(animator));
+            Assert.AreEqual(hand, bones[Bone.LeftHand].localRotation);
+            Assert.AreEqual(EditorJsonUtility.ToJson(prefab.transform), PrefabJson(prefab));
+            Assert.AreEqual(dirty, instance.scene.isDirty);
+            Assert.IsTrue(PoseApplier.HasBaseline(animator));
+        }
+
+        private static void PrepareRotationAndHintOverrides(Transform bone, float rotationZ = 18f, float hintY = 33f)
+        {
+            bone.localRotation = Quaternion.Euler(0f, 0f, rotationZ);
+            var serialized = new SerializedObject(bone);
+            serialized.FindProperty("m_LocalEulerAnglesHint").vector3Value = new Vector3(0f, hintY, 0f);
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            PrefabUtility.RecordPrefabInstancePropertyModifications(bone);
+        }
+
+        private static string BreakOverrideTargetIds(string json, string replacement, int maxCount = int.MaxValue)
+        {
+            const string prefix = "\"targetId\":\"";
+            var builder = new System.Text.StringBuilder();
+            int index = 0;
+            int replaced = 0;
+            while (true)
+            {
+                int found = json.IndexOf(prefix, index, StringComparison.Ordinal);
+                if (found < 0)
+                {
+                    builder.Append(json, index, json.Length - index);
+                    break;
+                }
+                builder.Append(json, index, found - index);
+                int valueStart = found + prefix.Length;
+                int valueEnd = json.IndexOf('"', valueStart);
+                Assert.Greater(valueEnd, valueStart);
+                string current = json.Substring(valueStart, valueEnd - valueStart);
+                builder.Append(prefix);
+                if (!string.IsNullOrEmpty(current) && replaced < maxCount)
+                {
+                    builder.Append(replacement);
+                    replaced++;
+                }
+                else builder.Append(current);
+                builder.Append('"');
+                index = valueEnd + 1;
+            }
+            Assert.Greater(replaced, 0, "Session JSON did not contain override target IDs.");
+            return builder.ToString();
+        }
+
+        private static string BreakOverrideObjectReferenceIds(string json, string replacement)
+        {
+            const string empty = "\"objectReferenceId\":\"\"";
+            int found = json.IndexOf(empty, StringComparison.Ordinal);
+            Assert.GreaterOrEqual(found, 0, "Session JSON did not contain an empty object reference.");
+            return json.Substring(0, found) + "\"objectReferenceId\":\"" + replacement + "\"" +
+                   json.Substring(found + empty.Length);
+        }
+
+        private static void PerformUnrelatedUndoRedo()
+        {
+            var marker = new GameObject("UnrelatedUndoMarker");
+            Undo.RegisterCreatedObjectUndo(marker, "Unrelated Edit");
+            Undo.PerformUndo();
+            Undo.PerformRedo();
+            if (marker) Object.DestroyImmediate(marker);
+        }
+
+        private static string[] LocalStates(Animator animator) =>
+            animator.GetComponentsInChildren<Transform>(true)
+                .Select(t => t.name + "|" + t.localPosition + "|" + t.localRotation + "|" + t.localScale)
+                .ToArray();
 
         private static string[] BoneOverrideKeys(GameObject instance, Transform bone)
         {
