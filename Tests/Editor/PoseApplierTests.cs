@@ -1890,6 +1890,107 @@ namespace PhotoToPose.Editor.Tests
         }
 
         [Test]
+        public void PrefabMissingSourceAfterApplyBlocksReapply()
+        {
+            AssertMissingSourceAfterApply(false, true, false, false);
+        }
+
+        [Test]
+        public void PrefabMissingSourceAfterApplyWithExistingOverrideBlocksReapply()
+        {
+            AssertMissingSourceAfterApply(true, true, false, false);
+        }
+
+        [Test]
+        public void PrefabMissingSourceAfterApplyBlocksReset()
+        {
+            AssertMissingSourceAfterApply(false, false, true, false);
+        }
+
+        [Test]
+        public void PrefabMissingSourceRecoveryAllowsReapplyAndReset()
+        {
+            AssertMissingSourceAfterApply(false, true, true, true);
+        }
+
+        [Test]
+        public void PrefabMissingSourceAfterSessionReloadBlocksReapply()
+        {
+            string path = "Assets/PoseMissingReload-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var animator = CreatePrefabInstance(path, false, out _);
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var posedLocals = LocalStates(animator);
+                Undo.ClearAll();
+                BreakPrefabSource(path, animator.gameObject, bones[Bone.LeftUpperArm]);
+                PoseApplier.ReloadSessionForTests();
+                AssertMissingSourceWritesBlocked(animator, posed, posedLocals, true, true);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void PrefabMissingSourceStaysIsolatedAcrossAvatars()
+        {
+            string firstPath = "Assets/PoseMissingA-" + Guid.NewGuid().ToString("N") + ".prefab";
+            string secondPath = "Assets/PoseMissingB-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var first = CreatePrefabInstance(firstPath, false, out _);
+                var firstBones = new Dictionary<Bone, Transform>(bones);
+                Assert.IsTrue(PoseApplier.TryApply(first, Solve(first, RaisedLeftArm(), firstBones)));
+                var firstPosed = Snapshot(first);
+                var firstLocals = LocalStates(first);
+                BreakPrefabSource(firstPath, first.gameObject, firstBones[Bone.LeftUpperArm]);
+
+                var second = CreatePrefabInstance(secondPath, false, out _);
+                var secondBones = new Dictionary<Bone, Transform>(bones);
+                var secondRest = Snapshot(second);
+                Assert.IsTrue(PoseApplier.TryApply(second, Solve(second, BentLimbs(), secondBones)));
+                Assert.IsTrue(PoseApplier.TryReset(second));
+                CollectionAssert.AreEqual(secondRest, Snapshot(second));
+                AssertMissingSourceWritesBlocked(first, firstPosed, firstLocals, true, true);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(firstPath);
+                AssetDatabase.DeleteAsset(secondPath);
+            }
+        }
+
+        [Test]
+        public void PrefabVariantMissingSourceAfterApplyBlocksReapply()
+        {
+            AssertNestedOrVariantMissingSourceAfterApply(true);
+        }
+
+        [Test]
+        public void PrefabNestedMissingSourceAfterApplyBlocksReapply()
+        {
+            AssertNestedOrVariantMissingSourceAfterApply(false);
+        }
+
+        [Test]
+        public void PrefabAddedBoneReapplyStillSucceedsWhenSourcesRemain()
+        {
+            AssertAddedPrefabBoneReset(AddedBoneSetup.Child, false, Sequence.ApplyReapplyReset);
+        }
+
+        [Test]
+        public void NonPrefabHumanoidReapplyResetStillSucceeds()
+        {
+            var animator = Rig(true, 1f);
+            var rest = Snapshot(animator);
+            Assert.IsFalse(PrefabUtility.IsPartOfPrefabInstance(animator.gameObject));
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, RaisedLeftArm())));
+            Assert.IsTrue(PoseApplier.TryApply(animator, Solve(animator, BentLimbs())));
+            Assert.IsTrue(PoseApplier.TryReset(animator));
+            CollectionAssert.AreEqual(rest, Snapshot(animator));
+        }
+
+        [Test]
         public void PrefabVariantAddedBoneApplyReset()
         {
             AssertNestedOrVariantAddedBone(true);
@@ -2170,6 +2271,160 @@ namespace PhotoToPose.Editor.Tests
             generated.Add(avatar);
             Assert.IsTrue(avatar && avatar.isValid && avatar.isHuman);
             return avatar;
+        }
+
+        private void AssertMissingSourceAfterApply(
+            bool existingOverride, bool checkReapply, bool checkReset, bool recover)
+        {
+            string path = "Assets/PoseMissingAfter-" + Guid.NewGuid().ToString("N") + ".prefab";
+            string stash = Path.Combine(Path.GetTempPath(), "PoseMissingAfter-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var animator = CreatePrefabInstance(path, existingOverride, out _);
+                var instance = animator.gameObject;
+                var bone = bones[Bone.LeftUpperArm];
+                var restPose = Snapshot(animator);
+                Assert.IsNotNull(PrefabUtility.GetCorrespondingObjectFromSource(bone));
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var posedLocals = LocalStates(animator);
+                string baseline = SessionState.GetString(BaselineSessionKey, "");
+                Undo.ClearAll();
+                int group = Undo.GetCurrentGroup();
+                StashPrefabAsset(path, stash);
+                BreakPrefabSource(path, instance, bone);
+                Assert.IsTrue(animator);
+                Assert.IsTrue(animator.avatar);
+                Assert.IsTrue(bone);
+                Assert.IsTrue(BoneMapper.TryMap(animator, out _, out _));
+                AssertMissingSourceWritesBlocked(animator, posed, posedLocals, checkReapply, checkReset);
+                Assert.AreEqual(baseline, SessionState.GetString(BaselineSessionKey, ""));
+                Assert.AreEqual(group, Undo.GetCurrentGroup());
+                if (!recover) return;
+
+                RestorePrefabAsset(path, stash);
+                Assert.AreEqual(PrefabInstanceStatus.Connected, PrefabUtility.GetPrefabInstanceStatus(instance));
+                Assert.IsNotNull(PrefabUtility.GetCorrespondingObjectFromSource(bone));
+                Assert.AreEqual(PoseApplier.BaselineState.Active, PoseApplier.GetState(animator));
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, BentLimbs())),
+                    "Reapply must succeed after the Prefab source is restored.");
+                Assert.IsTrue(PoseApplier.TryReset(animator),
+                    "Reset must succeed after the Prefab source is restored.");
+                CollectionAssert.AreEqual(restPose, Snapshot(animator));
+                Assert.IsFalse(PoseApplier.HasBaseline(animator));
+            }
+            finally
+            {
+                if (Directory.Exists(stash)) Directory.Delete(stash, true);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        private void AssertMissingSourceWritesBlocked(
+            Animator animator, string[] posed, string[] posedLocals, bool checkReapply, bool checkReset)
+        {
+            Assert.IsTrue(PoseApplier.HasBaseline(animator),
+                "Missing Prefab sources must not discard the existing baseline.");
+            if (checkReapply)
+            {
+                Assert.IsFalse(PoseApplier.TryApply(animator, SolvePrefab(animator, BentLimbs())),
+                    "Reapply must stop before writing when a recorded Prefab bone lost its source.");
+                Assert.AreEqual(PoseApplier.UnresolvedOverrideCode, PoseApplier.LastFailure);
+                Assert.IsTrue(string.IsNullOrEmpty(PoseApplier.LastConflict));
+                CollectionAssert.AreEqual(posed, Snapshot(animator));
+                CollectionAssert.AreEqual(posedLocals, LocalStates(animator));
+            }
+            if (checkReset)
+            {
+                Assert.IsFalse(PoseApplier.TryReset(animator),
+                    "Reset must stop when a recorded Prefab bone lost its source.");
+                Assert.AreEqual(PoseApplier.UnresolvedOverrideCode, PoseApplier.LastFailure);
+            }
+            Assert.AreEqual(PoseApplier.BaselineState.Unresolved, PoseApplier.GetState(animator));
+            Assert.IsFalse(PoseApplier.TryCaptureReferenceRest(animator, out var rest));
+            Assert.IsNull(rest);
+            Assert.AreEqual(PoseApplier.UnresolvedOverrideCode, PoseApplier.LastFailure);
+            CollectionAssert.AreEqual(posed, Snapshot(animator));
+            CollectionAssert.AreEqual(posedLocals, LocalStates(animator));
+            Assert.IsTrue(PoseApplier.HasBaseline(animator));
+        }
+
+        private void AssertNestedOrVariantMissingSourceAfterApply(bool variant)
+        {
+            string innerPath = "Assets/PoseMissingInner-" + Guid.NewGuid().ToString("N") + ".prefab";
+            string outerPath = "Assets/PoseMissingOuter-" + Guid.NewGuid().ToString("N") + ".prefab";
+            try
+            {
+                var original = Rig(true, 1f);
+                var avatar = original.avatar;
+                original.avatar = null;
+                var inner = PrefabUtility.SaveAsPrefabAsset(original.gameObject, innerPath);
+                GameObject sourcePrefab;
+                if (variant)
+                {
+                    var variantInstance = (GameObject)PrefabUtility.InstantiatePrefab(inner);
+                    sourcePrefab = PrefabUtility.SaveAsPrefabAsset(variantInstance, outerPath);
+                    Object.DestroyImmediate(variantInstance);
+                }
+                else
+                {
+                    var outerRoot = new GameObject("PoseMissingOuter");
+                    generated.Add(outerRoot);
+                    var nested = (GameObject)PrefabUtility.InstantiatePrefab(inner);
+                    nested.transform.SetParent(outerRoot.transform, false);
+                    sourcePrefab = PrefabUtility.SaveAsPrefabAsset(outerRoot, outerPath);
+                }
+
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(sourcePrefab);
+                generated.Add(instance);
+                var animator = instance.GetComponentInChildren<Animator>();
+                animator.avatar = avatar;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(animator);
+                bones.Clear();
+                Assert.IsTrue(BoneMapper.TryMap(animator, out var map, out _));
+                foreach (Bone id in Enum.GetValues(typeof(Bone)))
+                    if (map.TryGetBone(id, out var bone)) bones[id] = bone;
+                Assert.IsTrue(PoseApplier.TryApply(animator, SolvePrefab(animator, RaisedLeftArm())));
+                var posed = Snapshot(animator);
+                var posedLocals = LocalStates(animator);
+                BreakPrefabSource(outerPath, instance, bones[Bone.LeftUpperArm]);
+                Assert.IsTrue(animator);
+                Assert.IsTrue(bones[Bone.LeftUpperArm]);
+                AssertMissingSourceWritesBlocked(animator, posed, posedLocals, true, true);
+                AssetDatabase.DeleteAsset(innerPath);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(outerPath);
+                AssetDatabase.DeleteAsset(innerPath);
+            }
+        }
+
+        private static void BreakPrefabSource(string path, GameObject instance, Transform bone)
+        {
+            if (AssetDatabase.LoadAssetAtPath<GameObject>(path))
+                Assert.IsTrue(AssetDatabase.DeleteAsset(path));
+            Assert.AreEqual(PrefabInstanceStatus.MissingAsset, PrefabUtility.GetPrefabInstanceStatus(instance));
+            Assert.IsTrue(PrefabUtility.IsPartOfPrefabInstance(bone));
+            Assert.IsFalse(PrefabUtility.IsAddedGameObjectOverride(bone.gameObject));
+            Assert.IsNull(PrefabUtility.GetCorrespondingObjectFromSource(bone));
+            Assert.IsNull(PrefabUtility.GetCorrespondingObjectFromOriginalSource(bone));
+        }
+
+        private static void StashPrefabAsset(string path, string stash)
+        {
+            Directory.CreateDirectory(stash);
+            File.Copy(path, Path.Combine(stash, Path.GetFileName(path)), true);
+            File.Copy(path + ".meta", Path.Combine(stash, Path.GetFileName(path) + ".meta"), true);
+        }
+
+        private static void RestorePrefabAsset(string path, string stash)
+        {
+            File.Copy(Path.Combine(stash, Path.GetFileName(path)), path, true);
+            File.Copy(Path.Combine(stash, Path.GetFileName(path) + ".meta"), path + ".meta", true);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.Refresh();
+            Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<GameObject>(path));
         }
 
         private static string[] OverridePaths(string[] keys) =>
