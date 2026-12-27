@@ -18,3 +18,4 @@
 - Restored Prefab overrides added by Apply when Reset returns the pose, kept existing overrides, and refused to overwrite bones edited after Apply.
 - Captured each bone's Prefab overrides immediately before that bone's first write, so a later Apply cannot drop a manual override on a previously skipped bone.
 - Detected manual rotation conflicts at the 0.05 degree threshold without relying on Quaternion.Angle.
+- Preserved unresolved Prefab override records across SessionState reload, SyncPayload, and Undo / Redo so Reset cannot treat a broken reference as an empty override list.
