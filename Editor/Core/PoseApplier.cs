@@ -406,7 +406,12 @@ namespace PhotoToPose.Editor
 
             var sources = new HashSet<Object>();
             AddSources(bone, sources);
-            if (sources.Count == 0) return false;
+            if (sources.Count == 0)
+            {
+                if (!IsAddedPrefabBone(bone)) return false;
+                baseline.boneOverrides[bone] = CapturedRecord(Array.Empty<PropertyModification>());
+                return true;
+            }
             var current = PrefabUtility.GetPropertyModifications(root) ?? Array.Empty<PropertyModification>();
             var captured = new List<PropertyModification>();
             foreach (var item in current)
@@ -432,16 +437,15 @@ namespace PhotoToPose.Editor
             var root = PrefabRoot(animator);
             if (!root) return string.IsNullOrEmpty(baseline.prefabRootId);
 
-            var sources = new HashSet<Object>();
             foreach (var bone in baseline.bones.Keys)
             {
                 if (!bone) return false;
                 if (!TryCapturedOverrides(baseline, bone, out var captured)) return false;
                 foreach (var item in captured)
                     if (item == null || !item.target) return false;
-                AddSources(bone, sources);
+                if (!CanRestoreBoneSources(bone)) return false;
             }
-            return baseline.bones.Count == 0 || sources.Count > 0;
+            return true;
         }
 
         private static bool RestoreOverrides(Animator animator, Baseline baseline)
@@ -455,6 +459,7 @@ namespace PhotoToPose.Editor
             foreach (var bone in baseline.bones.Keys)
             {
                 if (!TryCapturedOverrides(baseline, bone, out var captured)) return false;
+                if (!CanRestoreBoneSources(bone)) return false;
                 capturedCount += captured.Length;
                 AddSources(bone, sources);
             }
@@ -539,6 +544,50 @@ namespace PhotoToPose.Editor
             if (source) sources.Add(source);
             var original = PrefabUtility.GetCorrespondingObjectFromOriginalSource(bone);
             if (original) sources.Add(original);
+        }
+
+        private static bool CanRestoreBoneSources(Transform bone)
+        {
+            if (!bone) return false;
+            if (HasCorrespondingPrefabSource(bone)) return true;
+            return IsAddedPrefabBone(bone);
+        }
+
+        private static bool HasCorrespondingPrefabSource(Transform bone)
+        {
+            return bone &&
+                   (PrefabUtility.GetCorrespondingObjectFromSource(bone) ||
+                    PrefabUtility.GetCorrespondingObjectFromOriginalSource(bone));
+        }
+
+        // Added instance objects have no Prefab source. Children of those objects are
+        // also unsourced, but IsAddedGameObjectOverride is true only on the added root.
+        // Missing Prefab assets keep IsPartOfPrefabInstance and must stay unresolved.
+        private static bool IsAddedPrefabBone(Transform bone)
+        {
+            if (!bone || HasCorrespondingPrefabSource(bone)) return false;
+            var root = FindPrefabInstanceRoot(bone);
+            if (!root) return false;
+            if (PrefabUtility.GetPrefabInstanceStatus(root) != PrefabInstanceStatus.Connected)
+                return false;
+            for (var current = bone; current; current = current.parent)
+            {
+                if (PrefabUtility.IsAddedGameObjectOverride(current.gameObject))
+                    return true;
+                if (current.gameObject == root) break;
+            }
+            return false;
+        }
+
+        private static GameObject FindPrefabInstanceRoot(Transform bone)
+        {
+            for (var current = bone; current; current = current.parent)
+            {
+                if (!PrefabUtility.IsPartOfPrefabInstance(current.gameObject)) continue;
+                var root = PrefabUtility.GetNearestPrefabInstanceRoot(current.gameObject);
+                if (root) return root;
+            }
+            return null;
         }
 
         private static bool IsToolRotation(PropertyModification modification, HashSet<Object> sources)
@@ -864,6 +913,8 @@ namespace PhotoToPose.Editor
             AddSources(bone, sources);
             if (sources.Count == 0)
             {
+                if (IsAddedPrefabBone(bone))
+                    return CapturedRecord(Array.Empty<PropertyModification>());
                 var unresolved = BoneOverrideRecord.Unresolved(dump);
                 unresolved.Legacy = true;
                 return unresolved;
