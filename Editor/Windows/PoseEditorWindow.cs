@@ -558,9 +558,7 @@ namespace PhotoToPose.Editor
             if (!target || !PoseApplier.HasBaseline(target)) return;
             if (!PoseApplier.TryReset(target))
             {
-                ShowApplyStatus(string.IsNullOrEmpty(PoseApplier.LastConflict)
-                    ? "Could not reset the pose. Select the same scene Humanoid and try again."
-                    : DescribeConflict(PoseApplier.LastConflict), true);
+                ShowApplyStatus(DescribeResetFailure(), true);
                 RefreshControls();
                 return;
             }
@@ -938,6 +936,8 @@ namespace PhotoToPose.Editor
                     return "Could not apply the pose. Confirm the avatar is a scene Humanoid and try again.";
                 case "POSE_CONFLICT":
                     return "A bone was edited after Apply. Undo that edit or restore the applied rotation, then try again.";
+                case "OVERRIDE_UNRESOLVED":
+                    return DescribeUnresolvedOverrides();
                 default:
                     return "Could not apply the pose. Check the avatar and estimated pose, then try again.";
             }
@@ -945,9 +945,26 @@ namespace PhotoToPose.Editor
 
         private static string DescribeApplyFailure()
         {
-            return string.IsNullOrEmpty(PoseApplier.LastConflict)
-                ? DescribeApplyError("APPLY_FAILED")
-                : DescribeConflict(PoseApplier.LastConflict);
+            if (!string.IsNullOrEmpty(PoseApplier.LastConflict))
+                return DescribeConflict(PoseApplier.LastConflict);
+            if (PoseApplier.LastFailure == PoseApplier.UnresolvedOverrideCode)
+                return DescribeUnresolvedOverrides();
+            return DescribeApplyError("APPLY_FAILED");
+        }
+
+        internal static string DescribeResetFailure()
+        {
+            if (!string.IsNullOrEmpty(PoseApplier.LastConflict))
+                return DescribeConflict(PoseApplier.LastConflict);
+            if (PoseApplier.LastFailure == PoseApplier.UnresolvedOverrideCode)
+                return DescribeUnresolvedOverrides();
+            return "Could not reset the pose. Select the same scene Humanoid and try again.";
+        }
+
+        internal static string DescribeUnresolvedOverrides()
+        {
+            return "Unable to restore the original prefab overrides. " +
+                   "The saved reference could not be resolved. No changes were made.";
         }
 
         internal static string DescribeConflict(string bones)
